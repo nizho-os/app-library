@@ -1060,7 +1060,7 @@ fn confirm_remove(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
         busy(&actions, "Removing…");
         let (st, a, actions, note) = (st2.clone(), a.clone(), actions.clone(), note.clone());
         glib::spawn_future_local(async move {
-            let (ok, out, err) = run(&["nizho", "remove", &a.id]).await;
+            let (ok, out, err) = run(&["nizho", "remove", &a.id, "--yes"]).await;
             refresh_installed(&st).await;
             if !ok {
                 note.set_visible(true);
