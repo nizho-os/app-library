@@ -30,6 +30,9 @@ use request::Request;
 const APP_ID: &str = "org.nizho.capsule";
 const PAGE: usize = 60;
 const REMOTE_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+/// Flathub's description as Nizho ships it, signing key included. Adding the remote from this file
+/// needs no download, so it still works when that one web address misbehaves.
+const REMOTE_FILE: &str = "/usr/share/nizho/flathub.flatpakrepo";
 
 /// Sidebar sections: title, icon, freedesktop categories it shows.
 const SECTIONS: &[(&str, &str, &[&str])] = &[
@@ -387,7 +390,8 @@ async fn start(st: &S) {
             .map(|t| t.elapsed().map(|d| d.as_secs() > 86400).unwrap_or(true))
             .unwrap_or(true);
         if stale {
-            let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", REMOTE_URL]).await;
+            let source = if std::path::Path::new(REMOTE_FILE).is_file() { REMOTE_FILE } else { REMOTE_URL };
+            let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", source]).await;
             let (ok2, _, err2) = if ok {
                 run(&["flatpak", "update", "--user", "--appstream", "flathub"]).await
             } else {
