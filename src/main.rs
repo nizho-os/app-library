@@ -898,6 +898,12 @@ fn app_page(st: &S, a: &App) {
     dl_note.set_margin_top(8);
     dl_note.set_visible(false);
     body.append(&dl_note);
+    let disk_note = label("", &["caption", "dim-label"]);
+    disk_note.set_xalign(0.0);
+    disk_note.set_wrap(true);
+    disk_note.set_margin_top(4);
+    disk_note.set_visible(false);
+    body.append(&disk_note);
 
     let cols = grid(2);
     cols.set_homogeneous(false);
@@ -987,6 +993,14 @@ fn app_page(st: &S, a: &App) {
             reach_list.append(&label(&format!("Couldn't ask Flathub: {}", last_line(&why)), &["al-err"]));
             reach_list.append(&label("Nothing is installed without this list. Check the internet connection and open the app again.", &["caption", "dim-label"]));
             return;
+        }
+        // Flathub's "Installed Size" leaves out files an app downloads from its maker while it
+        // installs ([Extra Data]), e.g. VS Code's .deb. Those arrive compressed, so this is a floor.
+        if let (Some((extra, host)), Some(inst)) = (extra_data(&meta), parse_human_size(&disk.label())) {
+            let floor = glib::format_size(inst + extra);
+            disk.set_label(&format!("At least {floor}"));
+            disk_note.set_label(&disk_note_text(&host, &floor));
+            disk_note.set_visible(true);
         }
         for r in perms::parse(&meta) {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
@@ -1200,6 +1214,52 @@ fn parse_size(out: &str) -> Option<(u64, u64)> {
     let l = out.lines().find_map(|l| l.strip_prefix("NIZHO-SIZE "))?;
     let mut f = l.split_whitespace();
     Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// Total size and host of the files an app downloads from its maker while it installs
+/// (the `[Extra Data]` group of its Flatpak metadata), if it has any.
+fn extra_data(meta: &str) -> Option<(u64, String)> {
+    let mut in_group = false;
+    let (mut size, mut host) = (0u64, String::new());
+    for l in meta.lines().map(str::trim) {
+        if l.starts_with('[') {
+            in_group = l == "[Extra Data]";
+            continue;
+        }
+        if !in_group {
+            continue;
+        }
+        let Some((k, v)) = l.split_once('=') else { continue };
+        if k.starts_with("size") && !k.starts_with("size-") {
+            size += v.trim().parse::<u64>().unwrap_or(0);
+        } else if k.starts_with("uri") && host.is_empty() {
+            host = v.split("//").nth(1).unwrap_or(v).split('/').next().unwrap_or("").to_string();
+        }
+    }
+    (size > 0).then_some((size, host))
+}
+
+/// Bytes from a size as Flatpak prints it ("19.1 MB", "1.8 GB", "512 bytes"; decimal units).
+fn parse_human_size(s: &str) -> Option<u64> {
+    let mut f = s.split_whitespace();
+    let n: f64 = f.next()?.replace(',', ".").parse().ok()?;
+    let mult = match f.next()?.to_ascii_lowercase().as_str() {
+        "bytes" | "byte" | "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        _ => return None,
+    };
+    Some((n * mult).round() as u64)
+}
+
+fn disk_note_text(host: &str, floor: &str) -> String {
+    if host.is_empty() {
+        format!("The app's own files are downloaded from its maker while it installs, so it takes at least {floor} on disk.")
+    } else {
+        format!("The app's own files come from {host} while it installs, so it takes at least {floor} on disk.")
+    }
 }
 
 /// Says how much of a first install is shared parts, when that is most of it.
@@ -1514,6 +1574,21 @@ fn about(st: &S) {
 
 #[cfg(test)]
 mod progress_tests {
+    #[test]
+    fn extra_data_sums_sizes_and_names_the_host() {
+        let meta = "[Application]\nname=com.visualstudio.code\n\n[Extra Data]\nname=code.deb\nchecksum=ab\nsize=263091182\nuri=https://update.code.visualstudio.com/1.151.0/linux-deb-x64/stable\n\n[Context]\nshared=network;\n";
+        assert_eq!(super::extra_data(meta), Some((263_091_182, "update.code.visualstudio.com".into())));
+        assert_eq!(super::extra_data("[Application]\nname=org.gnome.Calculator\n"), None);
+    }
+
+    #[test]
+    fn human_sizes_parse_in_decimal_units() {
+        assert_eq!(super::parse_human_size("19.1 MB"), Some(19_100_000));
+        assert_eq!(super::parse_human_size("1.8 GB"), Some(1_800_000_000));
+        assert_eq!(super::parse_human_size("512 bytes"), Some(512));
+        assert_eq!(super::parse_human_size("Not stated"), None);
+    }
+
     use super::*;
 
     #[test]
