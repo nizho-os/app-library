@@ -1008,19 +1008,25 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             actions.append(&b);
             let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
             b.connect_clicked(move |_| {
-                busy(&actions, "Installing…");
+                let bar = install_progress(&actions);
                 note.set_visible(true);
                 note.remove_css_class("al-err");
-                note.set_label("Large apps can take several minutes.");
+                note.set_label("The first app of a kind also downloads the parts it shares with others, so it can take longer.");
                 let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
+                if std::env::var_os("NIZHO_APPLIB_SHOTS").is_some() {
+                    // Previews and tests: the screen while the download is under way.
+                    let w = st.window.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || shot(&w, "installing"));
+                }
                 glib::spawn_future_local(async move {
-                    let (ok, out, err) = run(&["nizho", "install", &a.id, "--yes", "--any"]).await;
+                    let (ok, out) = run_with_progress(&["nizho", "install", &a.id, "--yes", "--any", "--progress"], |l| bar.update(l)).await;
+                    bar.stop();
                     refresh_installed(&st).await;
                     if ok {
                         note.set_visible(false);
                     } else {
                         note.add_css_class("al-err");
-                        note.set_label(&format!("Not installed: {}", last_line(if err.is_empty() { &out } else { &err })));
+                        note.set_label(&format!("Not installed: {}", last_line(&out)));
                     }
                     fill_actions(&st, &a, &actions, &note);
                 });
@@ -1090,6 +1096,96 @@ fn test_step(st: &S, actions: &gtk4::Box) {
         eprintln!("test: no {want} button");
         st.window.close();
     });
+}
+
+/// Runs a command and hands each "NIZHO-PROGRESS" line from it to `on_progress` as it
+/// arrives. Returns whether it succeeded and its other output (errors included), so the
+/// last line can say what failed.
+async fn run_with_progress(args: &[&str], on_progress: impl Fn(&str)) -> (bool, String) {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE);
+    launcher.setenv("LC_ALL", "C", true);
+    let argv: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
+    let p = match launcher.spawn(&argv) {
+        Ok(p) => p,
+        Err(e) => return (false, e.to_string()),
+    };
+    let mut rest = String::new();
+    if let Some(out) = p.stdout_pipe() {
+        let lines = gio::DataInputStream::new(&out);
+        while let Ok(Some(line)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
+            match line.strip_prefix("NIZHO-PROGRESS ") {
+                Some(fields) => on_progress(fields),
+                None => {
+                    rest.push_str(&line);
+                    rest.push('\n');
+                }
+            }
+        }
+    }
+    let ok = p.wait_future().await.is_ok() && p.is_successful();
+    (ok, rest)
+}
+
+/// The install row while an app downloads: a bar and how much has arrived. Until the
+/// first numbers come (or with an older `nizho` that sends none) the bar pulses.
+struct InstallProgress {
+    bar: gtk4::ProgressBar,
+    text: gtk4::Label,
+    pulse: RefCell<Option<glib::SourceId>>,
+}
+
+impl InstallProgress {
+    /// `fields`: bytes done, bytes expected, step, steps, name.
+    fn update(&self, fields: &str) {
+        let Some((done, total, step, steps)) = parse_progress(fields) else { return };
+        if total == 0 {
+            return;
+        }
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+        self.bar.set_fraction((done as f64 / total as f64).clamp(0.0, 1.0));
+        self.text.set_label(&progress_text(done, total, step, steps));
+    }
+
+    fn stop(&self) {
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+    }
+}
+
+fn parse_progress(fields: &str) -> Option<(u64, u64, u32, u32)> {
+    let mut f = fields.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+fn progress_text(done: u64, total: u64, step: u32, steps: u32) -> String {
+    let amount = format!("Downloaded {} of {}", glib::format_size(done), glib::format_size(total));
+    if steps > 1 && step > 0 {
+        format!("{amount} · part {step} of {steps}")
+    } else {
+        amount
+    }
+}
+
+fn install_progress(actions: &gtk4::Box) -> Rc<InstallProgress> {
+    clear(actions);
+    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    b.set_width_request(260);
+    let bar = gtk4::ProgressBar::new();
+    bar.set_pulse_step(0.08);
+    let text = label("Getting ready to install…", &["caption", "dim-label"]);
+    text.set_xalign(0.0);
+    b.append(&bar);
+    b.append(&text);
+    actions.append(&b);
+    let pulse_bar = bar.clone();
+    let id = glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+        pulse_bar.pulse();
+        glib::ControlFlow::Continue
+    });
+    Rc::new(InstallProgress { bar, text, pulse: RefCell::new(Some(id)) })
 }
 
 fn busy(actions: &gtk4::Box, what: &str) {
@@ -1337,4 +1433,24 @@ fn about(st: &S) {
         .build();
     d.add_credit_section(Some("Icons"), &["Phosphor Icons (MIT) https://phosphoricons.com"]);
     d.present(Some(&st.window));
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_fields_are_read_in_order() {
+        assert_eq!(parse_progress("944287 1068092 1 1 com.github.tchx84.Flatseal"), Some((944287, 1068092, 1, 1)));
+        assert_eq!(parse_progress("0 0 0 0 "), Some((0, 0, 0, 0)));
+        assert_eq!(parse_progress("12 x 1 1"), None);
+        assert_eq!(parse_progress(""), None);
+    }
+
+    #[test]
+    fn the_part_is_named_only_when_there_is_more_than_one() {
+        assert!(!progress_text(5, 10, 1, 1).contains("part"));
+        assert!(progress_text(5, 10, 2, 5).ends_with("part 2 of 5"));
+        assert!(progress_text(5, 10, 2, 5).starts_with("Downloaded "));
+    }
 }
