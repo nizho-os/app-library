@@ -11,6 +11,7 @@ mod packages;
 #[cfg(all(test, feature = "archon"))]
 mod packages_tests;
 mod perms;
+mod request;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -23,11 +24,15 @@ use gtk4::{gio, glib};
 use libadwaita as adw;
 
 use catalog::{App, Para, Pick};
+use request::Request;
 
 // The id stays the one Capsule had, so docks and menus that pinned it keep working.
 const APP_ID: &str = "org.nizho.capsule";
 const PAGE: usize = 60;
 const REMOTE_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
+/// Flathub's description as Nizho ships it, signing key included. Adding the remote from this file
+/// needs no download, so it still works when that one web address misbehaves.
+const REMOTE_FILE: &str = "/usr/share/nizho/flathub.flatpakrepo";
 
 /// Sidebar sections: title, icon, freedesktop categories it shows.
 const SECTIONS: &[(&str, &str, &[&str])] = &[
@@ -107,9 +112,38 @@ struct St {
 
 type S = Rc<St>;
 
+thread_local! {
+    /// The window's state, once it exists (the command-line handler needs it on a second launch).
+    static STATE: RefCell<Option<S>> = const { RefCell::new(None) };
+    /// A request that has not been shown yet.
+    static PENDING: RefCell<Option<Request>> = const { RefCell::new(None) };
+    /// NIZHO_APPLIB_PAGE is read once, on the first load.
+    static ENV_READ: Cell<bool> = const { Cell::new(false) };
+}
+
 fn main() {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
     crate::app::activate_once(&app, build_ui);
+    // Runs in the running copy, also when a second launch hands its arguments over.
+    app.connect_command_line(|app, cl| {
+        let args: Vec<String> = cl.arguments().iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        match request::parse_args(&args) {
+            Ok(Some(r)) => PENDING.with(|p| *p.borrow_mut() = Some(r)),
+            Ok(None) => {}
+            Err(e) => eprintln!("nizho-capsule: {e}\n{}", request::USAGE),
+        }
+        app.activate();
+        let has_pending = PENDING.with(|p| p.borrow().is_some());
+        let st = STATE.with(|s| s.borrow().clone());
+        if let (true, Some(st)) = (has_pending, st) {
+            // Still loading: start() picks the request up when the list is ready.
+            if !matches!(*st.load.borrow(), Load::Loading) {
+                open_pending(&st);
+                refresh_page(&st);
+            }
+        }
+        0.into()
+    });
     std::process::exit(app.run().value());
 }
 
@@ -296,6 +330,7 @@ fn build_ui(app: &adw::Application) {
     window.present();
     crate::theme::preview_shot(&window);
 
+    STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
     let st2 = st.clone();
     glib::spawn_future_local(async move { start(&st2).await });
 }
@@ -355,7 +390,8 @@ async fn start(st: &S) {
             .map(|t| t.elapsed().map(|d| d.as_secs() > 86400).unwrap_or(true))
             .unwrap_or(true);
         if stale {
-            let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", REMOTE_URL]).await;
+            let source = if std::path::Path::new(REMOTE_FILE).is_file() { REMOTE_FILE } else { REMOTE_URL };
+            let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", source]).await;
             let (ok2, _, err2) = if ok {
                 run(&["flatpak", "update", "--user", "--appstream", "flathub"]).await
             } else {
@@ -383,37 +419,60 @@ async fn start(st: &S) {
         Err(_) => *st.load.borrow_mut() = Load::Failed("Reading Flathub's list failed.".into()),
     }
     refresh_installed(st).await;
-    open_requested(st);
+    open_pending(st);
     refresh_page(st);
     check_updates(st).await;
 }
 
-/// NIZHO_APPLIB_PAGE=app:<id> | section:<n> | installed | system | search:<words> opens that page (previews, tests).
-fn open_requested(st: &S) {
-    let Ok(p) = std::env::var("NIZHO_APPLIB_PAGE") else { return };
-    if let Some(id) = p.strip_prefix("app:") {
-        if let Some(a) = st.apps.borrow().iter().find(|a| a.id == id).cloned() {
-            st.current.set(usize::MAX);
-            st.nav.replace(&[]);
-            show_section_page(st, 0);
-            app_page(st, &a);
+/// Show the pending request, if any: one from the command line, else (first load only) the
+/// NIZHO_APPLIB_PAGE environment variable (previews, tests).
+fn open_pending(st: &S) {
+    let mut req = PENDING.with(|p| p.borrow_mut().take());
+    if req.is_none() && !ENV_READ.with(|e| e.replace(true)) {
+        req = std::env::var("NIZHO_APPLIB_PAGE").ok().and_then(|p| request::parse_page(&p));
+    }
+    if let Some(r) = req {
+        open(st, r);
+    }
+}
+
+fn open(st: &S, req: Request) {
+    st.nav.replace(&[]);
+    if !matches!(req, Request::Search(_)) {
+        st.search.set_text("");
+    }
+    match req {
+        Request::App(id) => {
+            let found = st.apps.borrow().iter().find(|a| a.id == id).cloned();
+            match found {
+                Some(a) => {
+                    st.current.set(usize::MAX);
+                    show_section_page(st, 0);
+                    app_page(st, &a);
+                }
+                // Not in the list (or the list is missing): search for the id instead.
+                None => open(st, Request::Search(id)),
+            }
         }
-    } else if let Some(n) = p.strip_prefix("section:").and_then(|n| n.parse().ok()) {
-        st.top_list.select_row(st.top_list.row_at_index(n as i32).as_ref());
-        st.current.set(n);
-    } else if p == "installed" {
-        st.top_list.unselect_all();
-        st.bottom_list.select_row(st.bottom_list.row_at_index(0).as_ref());
-        st.current.set(INSTALLED);
-    } else if p == "system" {
-        #[cfg(feature = "archon")]
-        {
+        Request::Section(n) => {
+            st.bottom_list.unselect_all();
+            st.top_list.select_row(st.top_list.row_at_index(n as i32).as_ref());
+            st.current.set(n);
+        }
+        Request::Installed => {
             st.top_list.unselect_all();
-            st.bottom_list.select_row(st.bottom_list.row_at_index(1).as_ref());
-            st.current.set(SYSTEM);
+            st.bottom_list.select_row(st.bottom_list.row_at_index(0).as_ref());
+            st.current.set(INSTALLED);
         }
-    } else if let Some(q) = p.strip_prefix("search:") {
-        st.search.set_text(q);
+        Request::System => {
+            #[cfg(feature = "archon")]
+            {
+                st.top_list.unselect_all();
+                st.bottom_list.select_row(st.bottom_list.row_at_index(1).as_ref());
+                st.current.set(SYSTEM);
+            }
+        }
+        Request::Search(q) => st.search.set_text(&q),
     }
 }
 
@@ -949,19 +1008,25 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             actions.append(&b);
             let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
             b.connect_clicked(move |_| {
-                busy(&actions, "Installing…");
+                let bar = install_progress(&actions);
                 note.set_visible(true);
                 note.remove_css_class("al-err");
-                note.set_label("Large apps can take several minutes.");
+                note.set_label("The first app of a kind also downloads the parts it shares with others, so it can take longer.");
                 let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
+                if std::env::var_os("NIZHO_APPLIB_SHOTS").is_some() {
+                    // Previews and tests: the screen while the download is under way.
+                    let w = st.window.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || shot(&w, "installing"));
+                }
                 glib::spawn_future_local(async move {
-                    let (ok, out, err) = run(&["nizho", "install", &a.id, "--yes", "--any"]).await;
+                    let (ok, out) = run_with_progress(&["nizho", "install", &a.id, "--yes", "--any", "--progress"], |l| bar.update(l)).await;
+                    bar.stop();
                     refresh_installed(&st).await;
                     if ok {
                         note.set_visible(false);
                     } else {
                         note.add_css_class("al-err");
-                        note.set_label(&format!("Not installed: {}", last_line(if err.is_empty() { &out } else { &err })));
+                        note.set_label(&format!("Not installed: {}", last_line(&out)));
                     }
                     fill_actions(&st, &a, &actions, &note);
                 });
@@ -1033,6 +1098,96 @@ fn test_step(st: &S, actions: &gtk4::Box) {
     });
 }
 
+/// Runs a command and hands each "NIZHO-PROGRESS" line from it to `on_progress` as it
+/// arrives. Returns whether it succeeded and its other output (errors included), so the
+/// last line can say what failed.
+async fn run_with_progress(args: &[&str], on_progress: impl Fn(&str)) -> (bool, String) {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE);
+    launcher.setenv("LC_ALL", "C", true);
+    let argv: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
+    let p = match launcher.spawn(&argv) {
+        Ok(p) => p,
+        Err(e) => return (false, e.to_string()),
+    };
+    let mut rest = String::new();
+    if let Some(out) = p.stdout_pipe() {
+        let lines = gio::DataInputStream::new(&out);
+        while let Ok(Some(line)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
+            match line.strip_prefix("NIZHO-PROGRESS ") {
+                Some(fields) => on_progress(fields),
+                None => {
+                    rest.push_str(&line);
+                    rest.push('\n');
+                }
+            }
+        }
+    }
+    let ok = p.wait_future().await.is_ok() && p.is_successful();
+    (ok, rest)
+}
+
+/// The install row while an app downloads: a bar and how much has arrived. Until the
+/// first numbers come (or with an older `nizho` that sends none) the bar pulses.
+struct InstallProgress {
+    bar: gtk4::ProgressBar,
+    text: gtk4::Label,
+    pulse: RefCell<Option<glib::SourceId>>,
+}
+
+impl InstallProgress {
+    /// `fields`: bytes done, bytes expected, step, steps, name.
+    fn update(&self, fields: &str) {
+        let Some((done, total, step, steps)) = parse_progress(fields) else { return };
+        if total == 0 {
+            return;
+        }
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+        self.bar.set_fraction((done as f64 / total as f64).clamp(0.0, 1.0));
+        self.text.set_label(&progress_text(done, total, step, steps));
+    }
+
+    fn stop(&self) {
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+    }
+}
+
+fn parse_progress(fields: &str) -> Option<(u64, u64, u32, u32)> {
+    let mut f = fields.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+fn progress_text(done: u64, total: u64, step: u32, steps: u32) -> String {
+    let amount = format!("Downloaded {} of {}", glib::format_size(done), glib::format_size(total));
+    if steps > 1 && step > 0 {
+        format!("{amount} · part {step} of {steps}")
+    } else {
+        amount
+    }
+}
+
+fn install_progress(actions: &gtk4::Box) -> Rc<InstallProgress> {
+    clear(actions);
+    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+    b.set_width_request(260);
+    let bar = gtk4::ProgressBar::new();
+    bar.set_pulse_step(0.08);
+    let text = label("Getting ready to install…", &["caption", "dim-label"]);
+    text.set_xalign(0.0);
+    b.append(&bar);
+    b.append(&text);
+    actions.append(&b);
+    let pulse_bar = bar.clone();
+    let id = glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+        pulse_bar.pulse();
+        glib::ControlFlow::Continue
+    });
+    Rc::new(InstallProgress { bar, text, pulse: RefCell::new(Some(id)) })
+}
+
 fn busy(actions: &gtk4::Box, what: &str) {
     clear(actions);
     let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -1060,7 +1215,7 @@ fn confirm_remove(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
         busy(&actions, "Removing…");
         let (st, a, actions, note) = (st2.clone(), a.clone(), actions.clone(), note.clone());
         glib::spawn_future_local(async move {
-            let (ok, out, err) = run(&["nizho", "remove", &a.id]).await;
+            let (ok, out, err) = run(&["nizho", "remove", &a.id, "--yes"]).await;
             refresh_installed(&st).await;
             if !ok {
                 note.set_visible(true);
@@ -1278,4 +1433,24 @@ fn about(st: &S) {
         .build();
     d.add_credit_section(Some("Icons"), &["Phosphor Icons (MIT) https://phosphoricons.com"]);
     d.present(Some(&st.window));
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn progress_fields_are_read_in_order() {
+        assert_eq!(parse_progress("944287 1068092 1 1 com.github.tchx84.Flatseal"), Some((944287, 1068092, 1, 1)));
+        assert_eq!(parse_progress("0 0 0 0 "), Some((0, 0, 0, 0)));
+        assert_eq!(parse_progress("12 x 1 1"), None);
+        assert_eq!(parse_progress(""), None);
+    }
+
+    #[test]
+    fn the_part_is_named_only_when_there_is_more_than_one() {
+        assert!(!progress_text(5, 10, 1, 1).contains("part"));
+        assert!(progress_text(5, 10, 2, 5).ends_with("part 2 of 5"));
+        assert!(progress_text(5, 10, 2, 5).starts_with("Downloaded "));
+    }
 }
