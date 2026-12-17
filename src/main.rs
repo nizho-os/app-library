@@ -892,6 +892,12 @@ fn app_page(st: &S, a: &App) {
         facts.append(f);
     }
     body.append(&facts);
+    let dl_note = label("", &["caption", "dim-label"]);
+    dl_note.set_xalign(0.0);
+    dl_note.set_wrap(true);
+    dl_note.set_margin_top(8);
+    dl_note.set_visible(false);
+    body.append(&dl_note);
 
     let cols = grid(2);
     cols.set_homogeneous(false);
@@ -942,6 +948,7 @@ fn app_page(st: &S, a: &App) {
 
     let id = a.id.clone();
     let scope = st.scope.get();
+    let not_installed = !st.installed.borrow().contains_key(&a.id);
     glib::spawn_future_local(async move {
         let (ok, out, err) = run(&["flatpak", "remote-info", scope, "flathub", &id]).await;
         let pick = |key: &str| {
@@ -956,6 +963,20 @@ fn app_page(st: &S, a: &App) {
         } else {
             dl.set_label("Unavailable");
             disk.set_label("Unavailable");
+        }
+        // What installing it downloads on this computer now: the app plus the shared parts
+        // (runtimes) it needs that aren't here yet. Flathub's "Download Size" is the app alone.
+        if ok && not_installed && scope == "--user" {
+            let (sok, sout, _) = run(&["nizho", "size", &id, "--any"]).await;
+            if let Some((total, app)) = sok.then(|| parse_size(&sout)).flatten() {
+                if total > 0 {
+                    dl.set_label(&glib::format_size(total));
+                    if let Some(text) = size_note(total, app) {
+                        dl_note.set_label(&text);
+                        dl_note.set_visible(true);
+                    }
+                }
+            }
         }
         let (ok, meta, err2) = run(&["flatpak", "remote-info", "--show-metadata", scope, "flathub", &id]).await;
         while let Some(c) = reach_list.first_child() {
@@ -1132,7 +1153,13 @@ struct InstallProgress {
     bar: gtk4::ProgressBar,
     text: gtk4::Label,
     pulse: RefCell<Option<glib::SourceId>>,
+    /// (when, bytes done) over the last SPEED_WINDOW, for the time left.
+    samples: RefCell<std::collections::VecDeque<(std::time::Instant, u64)>>,
 }
+
+/// The time left is worked out from the speed over this long, and shown once this much is known.
+const SPEED_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
+const SPEED_MIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl InstallProgress {
     /// `fields`: bytes done, bytes expected, step, steps, name.
@@ -1145,7 +1172,20 @@ impl InstallProgress {
             id.remove();
         }
         self.bar.set_fraction((done as f64 / total as f64).clamp(0.0, 1.0));
-        self.text.set_label(&progress_text(done, total, step, steps));
+        let now = std::time::Instant::now();
+        let left = {
+            let mut s = self.samples.borrow_mut();
+            s.push_back((now, done));
+            while s.len() > 2 && s.front().is_some_and(|(t, _)| now.duration_since(*t) > SPEED_WINDOW) {
+                s.pop_front();
+            }
+            let (t0, d0) = *s.front().unwrap_or(&(now, done));
+            let span = now.duration_since(t0);
+            (span >= SPEED_MIN)
+                .then(|| time_left(total.saturating_sub(done), done.saturating_sub(d0) as f64 / span.as_secs_f64()))
+                .flatten()
+        };
+        self.text.set_label(&progress_text(done, total, step, steps, left.as_deref()));
     }
 
     fn stop(&self) {
@@ -1155,18 +1195,55 @@ impl InstallProgress {
     }
 }
 
+/// "NIZHO-SIZE <total> <app>" from `nizho size`.
+fn parse_size(out: &str) -> Option<(u64, u64)> {
+    let l = out.lines().find_map(|l| l.strip_prefix("NIZHO-SIZE "))?;
+    let mut f = l.split_whitespace();
+    Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
+}
+
+/// Says how much of a first install is shared parts, when that is most of it.
+fn size_note(total: u64, app: u64) -> Option<String> {
+    let shared = total.saturating_sub(app);
+    (shared > app / 4 && shared > 20_000_000).then(|| {
+        format!(
+            "About {} in all on this computer: {} for the app, and {} of shared parts that other apps use too. Apps that need the same parts later don't download them again.",
+            glib::format_size(total),
+            glib::format_size(app),
+            glib::format_size(shared)
+        )
+    })
+}
+
+/// Time left at the speed of the last few seconds, in words; None until there is enough to go on.
+fn time_left(left: u64, bytes_per_sec: f64) -> Option<String> {
+    if bytes_per_sec < 1.0 {
+        return None;
+    }
+    let secs = (left as f64 / bytes_per_sec).ceil() as u64;
+    Some(if secs < 45 {
+        "less than a minute left".into()
+    } else if secs < 3600 {
+        format!("about {} min left", secs.div_ceil(60))
+    } else {
+        format!("about {} h {} min left", secs / 3600, (secs % 3600).div_ceil(60).min(59))
+    })
+}
+
 fn parse_progress(fields: &str) -> Option<(u64, u64, u32, u32)> {
     let mut f = fields.split_whitespace();
     Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?, f.next()?.parse().ok()?))
 }
 
-fn progress_text(done: u64, total: u64, step: u32, steps: u32) -> String {
-    let amount = format!("Downloaded {} of {}", glib::format_size(done), glib::format_size(total));
+fn progress_text(done: u64, total: u64, step: u32, steps: u32, left: Option<&str>) -> String {
+    let mut text = format!("Downloaded {} of {}", glib::format_size(done), glib::format_size(total));
     if steps > 1 && step > 0 {
-        format!("{amount} · part {step} of {steps}")
-    } else {
-        amount
+        text.push_str(&format!(" · part {step} of {steps}"));
     }
+    if let Some(left) = left {
+        text.push_str(&format!("\n{left}"));
+    }
+    text
 }
 
 fn install_progress(actions: &gtk4::Box) -> Rc<InstallProgress> {
@@ -1185,7 +1262,7 @@ fn install_progress(actions: &gtk4::Box) -> Rc<InstallProgress> {
         pulse_bar.pulse();
         glib::ControlFlow::Continue
     });
-    Rc::new(InstallProgress { bar, text, pulse: RefCell::new(Some(id)) })
+    Rc::new(InstallProgress { bar, text, pulse: RefCell::new(Some(id)), samples: RefCell::default() })
 }
 
 fn busy(actions: &gtk4::Box, what: &str) {
@@ -1449,8 +1526,29 @@ mod progress_tests {
 
     #[test]
     fn the_part_is_named_only_when_there_is_more_than_one() {
-        assert!(!progress_text(5, 10, 1, 1).contains("part"));
-        assert!(progress_text(5, 10, 2, 5).ends_with("part 2 of 5"));
-        assert!(progress_text(5, 10, 2, 5).starts_with("Downloaded "));
+        assert!(!progress_text(5, 10, 1, 1, None).contains("part"));
+        assert!(progress_text(5, 10, 2, 5, None).ends_with("part 2 of 5"));
+        assert!(progress_text(5, 10, 2, 5, None).starts_with("Downloaded "));
+        assert!(progress_text(5, 10, 2, 5, Some("about 3 min left")).ends_with("part 2 of 5\nabout 3 min left"));
+    }
+
+    #[test]
+    fn time_left_rounds_up_and_waits_for_a_speed() {
+        assert_eq!(time_left(1_000, 0.0), None);
+        assert_eq!(time_left(10_000_000, 1_000_000.0).as_deref(), Some("less than a minute left"));
+        assert_eq!(time_left(61_000_000, 1_000_000.0).as_deref(), Some("about 2 min left"));
+        // 1.25 GB at 10 Mbit/s (1.25 MB/s) is 1000 s.
+        assert_eq!(time_left(1_250_000_000, 1_250_000.0).as_deref(), Some("about 17 min left"));
+        assert_eq!(time_left(5_000_000_000, 1_000_000.0).as_deref(), Some("about 1 h 24 min left"));
+    }
+
+    #[test]
+    fn size_is_read_and_explained_only_when_shared_parts_matter() {
+        assert_eq!(parse_size("NIZHO-SIZE 1248143260 271148767\n"), Some((1248143260, 271148767)));
+        assert_eq!(parse_size("error: no\n"), None);
+        let note = size_note(1_248_143_260, 271_148_767).unwrap();
+        assert!(note.contains("for the app") && note.contains("shared parts"), "{note}");
+        assert_eq!(size_note(60_000_000, 58_000_000), None);
+        assert_eq!(size_note(0, 0), None);
     }
 }
