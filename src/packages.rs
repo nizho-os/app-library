@@ -272,7 +272,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                 } else if kind == "updates" {
                     "Application updates · System deployment status is shown below"
                 } else {
-                    "Apps from Flathub, a third-party repository · Signature verification required"
+                    "Apps from Flathub, a third-party repository"
                 });
                 for package in rows {
                     let row = adw::ActionRow::builder()
@@ -461,7 +461,7 @@ pub fn page() -> gtk4::Box {
     );
     stack.add_titled(&information_page(true), Some("history"), "History");
     let settings = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    settings.append(&text("Archon manages the system Flatpak installation. Apps installed for your account alone stay in App Library’s Installed & updates. Repository trust changes require the administrator’s native tools. System package image building is unavailable until a verified builder is configured."));
+    settings.append(&text("Archon manages the system Flatpak installation. Apps installed for your account alone stay in App Library’s Installed & updates. Repository trust changes require the administrator’s native tools. System package image building isn’t available yet."));
 
     stack.add_titled(&settings, Some("settings"), "Settings");
     outer.append(&content);
