@@ -745,7 +745,7 @@ fn explore_page(st: &S) -> adw::NavigationPage {
         let all = gtk4::Button::new();
         let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         text.append(&gtk4::Label::new(Some(&format!("Show all {}", st.picks.len()))));
-        text.append(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        text.append(&ic("caret-right"));
         all.set_child(Some(&text));
         all.add_css_class("flat");
         all.add_css_class("al-all");
@@ -806,7 +806,7 @@ fn picks_page(st: &S) {
     // The header bar is outside the page stack and has no way back of its own.
     let back = gtk4::Button::new();
     let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    text.append(&gtk4::Image::from_icon_name("go-previous-symbolic"));
+    text.append(&ic("caret-left"));
     text.append(&gtk4::Label::new(Some("Explore")));
     back.set_child(Some(&text));
     back.set_halign(gtk4::Align::Start);
