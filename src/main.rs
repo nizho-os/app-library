@@ -1029,6 +1029,13 @@ fn licence_text(spdx: &str) -> String {
     }
 }
 
+/// The text for a homepage link. Catalogue addresses that are not web pages get no link.
+fn web_host(address: &str) -> Option<&str> {
+    let (scheme, rest) = address.split_once("://")?;
+    let web = scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
+    (web && !rest.is_empty()).then(|| rest.trim_end_matches('/'))
+}
+
 fn app_page(st: &S, a: &App) {
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     body.set_margin_top(28);
@@ -1112,9 +1119,8 @@ fn app_page(st: &S, a: &App) {
     source.set_margin_top(10);
     let src = label(&format!("Source: Flathub, {}. Installs for your account only.", a.id), &["caption", "dim-label"]);
     source.append(&src);
-    if !a.homepage.is_empty() {
-        let host = a.homepage.split("//").nth(1).unwrap_or(&a.homepage).trim_end_matches('/').to_string();
-        let link = gtk4::LinkButton::with_label(&a.homepage, &host);
+    if let Some(host) = web_host(&a.homepage) {
+        let link = gtk4::LinkButton::with_label(&a.homepage, host);
         link.set_halign(gtk4::Align::Start);
         link.add_css_class("al-link");
         source.append(&link);
@@ -1739,5 +1745,17 @@ mod progress_tests {
         assert!(note.contains("for the app") && note.contains("shared parts"), "{note}");
         assert_eq!(size_note(60_000_000, 58_000_000), None);
         assert_eq!(size_note(0, 0), None);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    #[test]
+    fn only_web_addresses_become_links() {
+        assert_eq!(super::web_host("https://example.org/app/"), Some("example.org/app"));
+        assert_eq!(super::web_host("HTTP://example.org"), Some("example.org"));
+        for other in ["file:///etc/passwd", "smb://host/share", "javascript:alert(1)", "example.org", "https://", ""] {
+            assert_eq!(super::web_host(other), None, "{other}");
+        }
     }
 }
