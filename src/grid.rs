@@ -8,6 +8,7 @@ use gtk4::subclass::prelude::*;
 use gtk4::{glib, Orientation, SizeRequestMode, Widget};
 
 const GAP: i32 = 16;
+const ROW_MOST: i32 = 784;
 /// A column and its gap. A card is never narrower than 290 px while two or more fit.
 const STEP: i32 = 306;
 
@@ -19,6 +20,14 @@ fn columns(width: i32, most: i32) -> i32 {
         n.min(if width >= 2000 { most - 1 } else { most })
     } else {
         n
+    }
+}
+
+fn two_from(width: i32, split: i32) -> i32 {
+    if width >= split {
+        2
+    } else {
+        1
     }
 }
 
@@ -45,6 +54,8 @@ mod imp {
     pub struct CardLayout {
         /// Whole rows to show, 0 for all of them.
         pub rows: Cell<i32>,
+        /// For thin rows: one column, two from this width on. 0 for a card grid.
+        pub split: Cell<i32>,
         /// Most columns, 0 for as many as fit; a short list then gets wider cards.
         pub most: Cell<i32>,
         pub cols: Cell<i32>,
@@ -75,7 +86,7 @@ mod imp {
                 return (min_width, min_width, -1, -1);
             }
             let width = for_size.max(min_width);
-            let n = columns(width, self.most.get());
+            let n = self.columns_in(width);
             let shown = self.shown(cards.len(), n);
             let rows = (shown as i32 + n - 1) / n;
             let h = row_height(&cards[..shown], column(0, n, width).1);
@@ -85,7 +96,7 @@ mod imp {
 
         fn allocate(&self, widget: &Widget, width: i32, _height: i32, _baseline: i32) {
             let cards = cards(widget);
-            let n = columns(width, self.most.get());
+            let n = self.columns_in(width);
             let shown = self.shown(cards.len(), n);
             let h = row_height(&cards[..shown], column(0, n, width).1);
             for (i, c) in cards.iter().enumerate() {
@@ -94,7 +105,11 @@ mod imp {
                     continue;
                 }
                 let (col, row) = (i as i32 % n, i as i32 / n);
-                let (x, w) = column(col, n, width);
+                let (x, mut w) = column(col, n, width);
+                if n == 1 && self.split.get() > 0 {
+                    // A single column of rows stays narrow enough to read across.
+                    w = w.min(ROW_MOST);
+                }
                 c.size_allocate(&gtk4::Allocation::new(x, row * (h + GAP), w, h), -1);
             }
             level_names(&cards[..shown], n as usize);
@@ -108,6 +123,13 @@ mod imp {
     }
 
     impl CardLayout {
+        fn columns_in(&self, width: i32) -> i32 {
+            match self.split.get() {
+                0 => columns(width, self.most.get()),
+                split => two_from(width, split),
+            }
+        }
+
         fn shown(&self, total: usize, n: i32) -> usize {
             shown(total, self.rows.get(), self.whole.get(), n)
         }
@@ -161,6 +183,15 @@ pub fn card_grid(rows: i32, on_columns: Option<std::rc::Rc<dyn Fn(usize)>>) -> g
     b
 }
 
+/// Thin rows in the same grid: one column, or two once the box is `split` px wide.
+pub fn row_grid(split: i32) -> gtk4::Box {
+    let layout: CardLayout = glib::Object::new();
+    layout.imp().split.set(split);
+    let b = gtk4::Box::new(Orientation::Horizontal, 0);
+    b.set_layout_manager(Some(layout));
+    b
+}
+
 /// Limits the columns of a grid made by `card_grid`, to `most` or one fewer when very wide.
 pub fn max_columns(grid: &gtk4::Box, most: i32) {
     if let Some(layout) = grid.layout_manager().and_downcast::<CardLayout>() {
@@ -192,6 +223,13 @@ mod tests {
         assert_eq!(columns(2220, 5), 4);
         assert_eq!(columns(1580, 5), 5);
         assert_eq!(columns(764, 5), 2);
+    }
+
+    #[test]
+    fn rows_split_in_two_from_a_width() {
+        // Window widths 1599 and 1600, less the sidebar and margins.
+        assert_eq!(two_from(1259, 1260), 1);
+        assert_eq!(two_from(1260, 1260), 2);
     }
 
     #[test]

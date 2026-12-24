@@ -216,15 +216,6 @@ fn is_commit(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn local_time(seconds: u64) -> String {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|s| glib::DateTime::from_unix_local(s).ok())
-        .and_then(|d| d.format("%x %X").ok())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "Time unavailable".into())
-}
-
 /// Names and values, as a window lists them.
 type Facts = Vec<(&'static str, String)>;
 
@@ -374,7 +365,7 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
         let dialog=adw::MessageDialog::builder().transient_for(&parent).modal(true)
             .heading(format!("{verb} {name}?"))
             .body(source_line(&read.0)).build();
-        dialog.set_extra_child(Some(&review_list(icon_slot(&package.0,&name),read)));
+        dialog.set_extra_child(Some(&review_list(icon_slot(&package.0,&name,52),read)));
         dialog.add_responses(&[("cancel","Cancel"),("commit",verb)]);
         dialog.set_response_appearance("commit",if action=="remove" {adw::ResponseAppearance::Destructive} else {adw::ResponseAppearance::Suggested});
         dialog.set_default_response(Some("cancel"));dialog.set_close_response("cancel");
@@ -568,38 +559,83 @@ fn reason(method: &str, error: &glib::Error) -> String {
     error.message().to_string()
 }
 
-/// One past change: the app, what was asked and how it ended.
-fn history_entry(row: &(String, String, String, String, u64, String), apps: &[App]) -> String {
-    let (_, state, reference, operation, created, detail) = row;
-    let operation = match operation.as_str() {
-        "install" => "Install",
-        "remove" => "Remove",
-        "update" => "Update",
-        other => other,
-    };
-    let state_words = match state.as_str() {
-        "planned" => "Looked over, not applied",
-        "authorizing" => "Waiting for approval",
-        "running" => "In progress",
-        "succeeded" => "Done",
-        "cancelled" if detail.is_empty() => "Cancelled",
-        // A change stopped while it ran can leave a required component behind.
-        "cancelled" => "Cancelled. Check Installed",
-        "failed" => "Failed",
-        // A review that was never confirmed is marked the same way.
-        "interrupted" => "Did not finish or was never started. Check Installed",
-        other => other,
-    };
-    let mut entry = format!(
-        "{}\n{operation} · {state_words}\n{}",
-        display_name(reference, "", apps),
-        local_time(*created)
-    );
-    if state == "failed" && !detail.is_empty() {
-        entry.push('\n');
-        entry.push_str(plain_detail(detail));
+/// One past change in words. `original` is the service's own text, kept behind Details.
+struct Past {
+    name: String,
+    what: String,
+    why: Option<&'static str>,
+    original: Option<String>,
+}
+
+/// Why a change failed, as far as the service's text shows.
+fn why_it_failed(detail: &str) -> &'static str {
+    if detail.contains("stale plan") {
+        // The bridge refuses before anything is applied when the new result differs from the reviewed one.
+        "Nothing was applied: something changed after you reviewed it. Review it again."
+    } else if detail.contains("plan expired") {
+        "Nothing was applied: the review was more than five minutes old."
+    } else {
+        "The change did not finish. Check Installed."
     }
-    entry
+}
+
+fn past(row: &(String, String, String, String, u64, String), apps: &[App]) -> Past {
+    let (_, state, reference, operation, _, detail) = row;
+    let (ask, done, not, doing) = match operation.as_str() {
+        "install" => ("Install", "Installed", "not installed", "Installing"),
+        "remove" => ("Remove", "Removed", "not removed", "Removing"),
+        "update" => ("Update", "Updated", "not updated", "Updating"),
+        other => (other, other, "not applied", other),
+    };
+    let what = match state.as_str() {
+        "planned" => format!("Reviewed, {not}"),
+        "authorizing" => "Waiting for approval".into(),
+        "running" => doing.into(),
+        "succeeded" => done.into(),
+        "cancelled" if detail.is_empty() => format!("{ask} cancelled"),
+        // A change stopped while it ran can leave a required component behind.
+        "cancelled" => format!("{ask} cancelled. Check Installed."),
+        "failed" => format!("{ask} failed"),
+        // A review that was never confirmed is marked the same way.
+        "interrupted" => format!("{ask} did not finish or was never started. Check Installed."),
+        other => format!("{ask}: {other}"),
+    };
+    Past {
+        name: display_name(reference, "", apps),
+        what,
+        why: (state == "failed").then(|| why_it_failed(detail)),
+        original: (!detail.is_empty()).then(|| detail.clone()),
+    }
+}
+
+fn when(seconds: u64) -> Option<glib::DateTime> {
+    i64::try_from(seconds).ok().and_then(|s| glib::DateTime::from_unix_local(s).ok())
+}
+
+/// Today, Yesterday, or the day and month in the user's language; the year only for another one.
+fn day_label(day: &glib::DateTime, now: &glib::DateTime) -> String {
+    if day.ymd() == now.ymd() {
+        return "Today".into();
+    }
+    if now.add_days(-1).is_ok_and(|yesterday| day.ymd() == yesterday.ymd()) {
+        return "Yesterday".into();
+    }
+    let format = if day.year() == now.year() { "%-d %B" } else { "%-d %B %Y" };
+    day.format(format).map(|s| s.to_string()).unwrap_or_else(|_| "Time unavailable".into())
+}
+
+/// Hours and minutes on the clock the locale uses, told by how it writes three in the afternoon.
+fn clock_format(three_pm: &str) -> &'static str {
+    if three_pm.contains("15") {
+        "%H:%M"
+    } else {
+        "%-l:%M %p"
+    }
+}
+
+fn clock(time: &glib::DateTime) -> String {
+    let three_pm = glib::DateTime::from_local(2000, 1, 1, 15, 0, 0.0).and_then(|t| t.format("%X"));
+    time.format(clock_format(three_pm.as_deref().unwrap_or("15"))).map(|s| s.to_string()).unwrap_or_default()
 }
 
 /// A source of apps as name, address and state.
@@ -670,18 +706,22 @@ fn fill_icon(slot: &gtk4::Box, id: &str, name: &str) {
     let id = app_id(id);
     let apps = CATALOG.with(|c| c.borrow().clone());
     let theme = gtk4::IconTheme::for_display(&slot.display());
+    let size = slot.width_request();
     let image = |image: gtk4::Image| {
-        image.set_pixel_size(52);
+        image.set_pixel_size(size);
         image.upcast::<gtk4::Widget>()
     };
     let icon = match icon_source(&apps, id, &crate::export_dirs(), |id| theme.has_icon(id)) {
-        IconSource::Catalogue(_) => image(crate::app_icon(crate::find(&apps, id), 52)),
+        IconSource::Catalogue(_) => image(crate::app_icon(crate::find(&apps, id), size)),
         IconSource::Exported(path) => image(gtk4::Image::from_file(path)),
         IconSource::Theme => image(gtk4::Image::from_icon_name(id)),
         IconSource::Letter => {
             let tile = gtk4::Label::new(Some(&tile_letter(name)));
             tile.add_css_class("al-tile");
-            tile.set_size_request(52, 52);
+            tile.set_size_request(size, size);
+            if size < 40 {
+                tile.add_css_class("al-tile-small");
+            }
             tile.upcast()
         }
     };
@@ -691,9 +731,9 @@ fn fill_icon(slot: &gtk4::Box, id: &str, name: &str) {
     slot.append(&icon);
 }
 
-fn icon_slot(id: &str, name: &str) -> gtk4::Box {
+fn icon_slot(id: &str, name: &str, size: i32) -> gtk4::Box {
     let slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    slot.set_size_request(52, 52);
+    slot.set_size_request(size, size);
     slot.set_valign(gtk4::Align::Start);
     slot.set_halign(gtk4::Align::Start);
     fill_icon(&slot, id, name);
@@ -761,7 +801,7 @@ fn package_card(package: &Package, repository: Option<&str>, update: bool) -> (g
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     let apps = known_apps();
     let title = display_name(&package.0, &package.1, &apps);
-    row.append(&icon_slot(&package.0, &title));
+    row.append(&icon_slot(&package.0, &title, 52));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
     let name = crate::label(&title, &["al-name"]);
@@ -1219,93 +1259,111 @@ async fn package_list(method: &str) -> Result<Vec<Package>, String> {
     value.get::<(Vec<Package>,)>().map(|v| v.0).ok_or_else(|| "Archon returned an unsupported catalogue format.".into())
 }
 
-fn information_page(history: bool) -> gtk4::Box {
+fn past_row(row: &(String, String, String, String, u64, String), apps: &[App], page: &gtk4::Box) -> gtk4::Box {
+    let past = past(row, apps);
+    let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+    for class in ["card", "al-row"] {
+        line.add_css_class(class);
+    }
+    let icon = icon_slot(&row.2, &past.name, 32);
+    icon.set_valign(gtk4::Align::Center);
+    line.append(&icon);
+    let words = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    words.set_valign(gtk4::Align::Center);
+    words.set_hexpand(true);
+    words.append(&crate::label(&past.name, &["al-name"]));
+    words.append(&crate::label(&past.what, &["al-dev"]));
+    if let Some(why) = past.why {
+        let why = crate::label(why, &["al-dev", "dim-label"]);
+        why.set_max_width_chars(52);
+        words.append(&why);
+    }
+    line.append(&words);
+    if let Some(original) = past.original {
+        let more = gtk4::Button::with_label("Details");
+        more.set_valign(gtk4::Align::Center);
+        let (page, name) = (page.clone(), past.name.clone());
+        more.connect_clicked(move |_| {
+            let Some(parent) = page.root().and_downcast::<gtk4::Window>() else { return };
+            let dialog = adw::MessageDialog::builder().transient_for(&parent).modal(true).heading(&name).body(&original).build();
+            dialog.add_responses(&[("close", "Close")]);
+            dialog.present();
+        });
+        line.append(&more);
+    }
+    let time = crate::label(&when(row.4).map(|t| clock(&t)).unwrap_or_default(), &["al-dev", "dim-label"]);
+    time.set_wrap(false);
+    line.append(&time);
+    line
+}
+
+fn history_page() -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let label = text("Loading…");
     let refresh = gtk4::Button::with_label("Refresh");
     refresh.set_halign(gtk4::Align::Start);
-    label.set_valign(gtk4::Align::Start);
+    page.append(&refresh);
+    let days = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
-        .child(&label)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&days)
         .build();
-    page.append(&refresh);
     page.append(&scroll);
     let notice = Rc::new(Notice::new());
     page.append(&notice.area);
     refresh.set_visible(false);
     scroll.set_visible(false);
     let update = Rc::new({
-        let label = label.clone();
-        let (refresh, scroll, notice) = (refresh.clone(), scroll.clone(), notice.clone());
+        let (page, days, refresh, scroll, notice) = (page.clone(), days.clone(), refresh.clone(), scroll.clone(), notice.clone());
         move || {
-            let label = label.clone();
-            let (refresh, scroll, notice) = (refresh.clone(), scroll.clone(), notice.clone());
+            let (page, days, refresh, scroll, notice) = (page.clone(), days.clone(), refresh.clone(), scroll.clone(), notice.clone());
             if !scroll.is_visible() {
                 notice.show("Loading from Archon…", false);
             }
             glib::MainContext::default().spawn_local(async move {
+                type Row = (String, String, String, String, u64, String);
                 let args = (0u32, 100u32).to_variant();
-                let method = if history {
-                    "GetTransactionHistory"
-                } else {
-                    "GetRepositories"
+                let method = "GetTransactionHistory";
+                let rows = match call(method, Some(&args), false).await {
+                    Ok(value) => value.get::<(Vec<Row>,)>().map(|v| v.0).ok_or_else(|| "Unsupported history format".to_string()),
+                    Err(e) => Err(reason(method, &e)),
                 };
-                match call(
-                    method,
-                    if history { Some(&args) } else { None },
-                    false,
-                )
-                .await
-                {
-                    Ok(value) => {
-                        let display = if history {
-                            type Row = (String, String, String, String, u64, String);
-                            value
-                                .get::<(Vec<Row>,)>()
-                                .map(|v| {
-                                    v.0.into_iter()
-                                        .map(|r| history_entry(&r, &known_apps()))
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n")
-                                })
-                                .unwrap_or_else(|| "Unsupported history format".into())
-                        } else {
-                            value
-                                .get::<(String,)>()
-                                .and_then(|v| serde_json::from_str::<Value>(&v.0).ok())
-                                .and_then(|v| v.as_array().cloned())
-                                .map(|v| {
-                                    v.iter()
-                                        .map(|r| {
-                                            let (name, url, state) = repository_entry(r);
-                                            [name, url, state].join("\n")
-                                        })
-                                        .collect::<Vec<_>>()
-                                        .join("\n\n")
-                                })
-                                .unwrap_or_else(|| "Unsupported repository format".into())
-                        };
-                        label.set_text(&display);
-                        refresh.set_visible(true);
-                        scroll.set_visible(!display.is_empty());
-                        notice.area.set_visible(false);
-                        if display.is_empty() {
-                            notice.show("No records", false);
+                let nothing = |message: &str, failed: bool| {
+                    refresh.set_visible(false);
+                    scroll.set_visible(false);
+                    notice.show(message, failed);
+                };
+                let rows = match rows {
+                    Ok(rows) if rows.is_empty() => return nothing("No records", false),
+                    Ok(rows) => rows,
+                    Err(why) => return nothing(&why, true),
+                };
+                clear(&days);
+                let apps = known_apps();
+                // The service sends the newest first, so a day's rows are together.
+                let mut day = String::new();
+                let mut grid = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                let now = glib::DateTime::now_local().ok();
+                for row in rows {
+                    let date = when(row.4).zip(now.as_ref()).map(|(t, now)| day_label(&t, now)).unwrap_or_else(|| "Time unavailable".into());
+                    if date != day {
+                        day = date;
+                        let heading = crate::label(&day, &["al-h2"]);
+                        if days.first_child().is_some() {
+                            heading.set_margin_top(4);
                         }
+                        days.append(&heading);
+                        // Two columns from a 1600 px window.
+                        grid = crate::grid::row_grid(1260);
+                        days.append(&grid);
                     }
-                    Err(e) => {
-                        refresh.set_visible(false);
-                        scroll.set_visible(false);
-                        notice.show(problem(method, &e), true);
-                    }
+                    grid.append(&past_row(&row, &apps, &page));
                 }
+                refresh.set_visible(true);
+                scroll.set_visible(true);
+                notice.area.set_visible(false);
             });
         }
-    });
-    add_reload(&page, {
-        let update = update.clone();
-        move || update()
     });
     refresh.connect_clicked({
         let update = update.clone();
@@ -1314,6 +1372,10 @@ fn information_page(history: bool) -> gtk4::Box {
     notice.retry.connect_clicked({
         let update = update.clone();
         move |_| update()
+    });
+    add_reload(&page, {
+        let update = update.clone();
+        move || update()
     });
     page.connect_map(move |_| update());
     page
@@ -1330,7 +1392,7 @@ pub fn page() -> gtk4::Box {
     tabs.set_halign(gtk4::Align::Start);
     stack.add_titled(&discover_page(), Some("discover"), "Discover");
     stack.add_titled(&installed_page(), Some("installed"), "Installed");
-    stack.add_titled(&information_page(true), Some("history"), "History");
+    stack.add_titled(&history_page(), Some("history"), "History");
     outer.append(&tabs);
     outer.append(&stack);
     let running = ACTIVE.with(|active| active.borrow().is_some());
@@ -1473,9 +1535,12 @@ mod card_tests {
         assert_eq!(display_name("app/org.example.A/x86_64/stable", "org.example.A", &apps), "Example");
         assert_eq!(display_name("runtime/org.kde.Platform/x86_64/6.9", "", &apps), "KDE Platform 6.9");
         let row = ("ab".repeat(16), "failed".into(), "app/org.example.A/x86_64/stable".into(), "install".into(), 0, "org.freedesktop.DBus.Error.Failed: stale plan".into());
-        let entry = history_entry(&row, &apps);
-        assert!(entry.starts_with("Example\nInstall · Failed\n"), "{entry}");
-        assert!(entry.ends_with("\nstale plan") && !entry.contains("abab"), "{entry}");
+        let entry = past(&row, &apps);
+        assert_eq!((entry.name.as_str(), entry.what.as_str()), ("Example", "Install failed"));
+        assert_eq!(entry.why, Some("Nothing was applied: something changed after you reviewed it. Review it again."));
+        assert_eq!(entry.original.as_deref(), Some("org.freedesktop.DBus.Error.Failed: stale plan"));
+        let planned = (row.0.clone(), "planned".into(), row.2.clone(), "remove".into(), 0, String::new());
+        assert_eq!(past(&planned, &apps).what, "Reviewed, not removed");
         let repository = serde_json::json!({"id": "flathub", "url": "https://example.invalid/repo", "enabled": true, "signature_required": true});
         let (name, url, state) = repository_entry(&repository);
         assert_eq!((name.as_str(), url.as_str()), ("Flathub", "https://example.invalid/repo"));
@@ -1487,6 +1552,22 @@ mod card_tests {
     fn only_the_known_trust_value_is_put_in_words() {
         assert_eq!(trust_words("signature-required"), "Signature verification required");
         assert_eq!(trust_words("verified"), "Unknown (\"verified\")");
+    }
+
+    #[test]
+    fn days_are_named_from_today() {
+        let at = |y, m, d| glib::DateTime::from_utc(y, m, d, 12, 0, 0.0).unwrap();
+        let now = at(2027, 1, 1);
+        assert_eq!(day_label(&at(2027, 1, 1), &now), "Today");
+        assert_eq!(day_label(&at(2026, 12, 31), &now), "Yesterday");
+        assert!(day_label(&at(2026, 12, 30), &now).ends_with(" 2026"));
+        assert!(!day_label(&at(2027, 1, 5), &at(2027, 3, 1)).contains("2027"));
+    }
+
+    #[test]
+    fn the_clock_follows_the_locale() {
+        assert_eq!(clock_format("15:00:00"), "%H:%M");
+        assert_eq!(clock_format("03:00:00 PM"), "%-l:%M %p");
     }
 
     #[test]
@@ -1556,7 +1637,9 @@ mod fixture_tests {
         }
         for r in reply("GetTransactionHistory").as_array().unwrap() {
             let row = (text(&r[0]), text(&r[1]), text(&r[2]), text(&r[3]), r[4].as_u64().unwrap(), text(&r[5]));
-            shown.push(history_entry(&row, &[]));
+            // The original text is kept for the Details window and is not listed.
+            let entry = past(&row, &[]);
+            shown.extend([entry.name, entry.what, entry.why.unwrap_or_default().to_string()]);
         }
         for (name, url, state) in reply("GetRepositories").as_array().unwrap().iter().map(repository_entry) {
             shown.extend([name, url, state]);

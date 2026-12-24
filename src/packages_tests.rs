@@ -170,7 +170,7 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     wait(|| contains(&root, "archon-test"));
     wait(|| contains(&root, "installed only for your account"));
     stack.set_visible_child_name("history");
-    wait(|| contains(&root, "Cancelled"));
+    wait(|| contains(&root, "Install cancelled"));
     // Only the runner's disposable, unprivileged service process is signalled.
     let pid: u32 = std::env::var("NIZHO_UI_SERVICE_PID")
         .expect("fixture service PID")
