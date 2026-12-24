@@ -225,28 +225,73 @@ fn local_time(seconds: u64) -> String {
         .unwrap_or_else(|| "Time unavailable".into())
 }
 
-fn readable_plan(raw: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(raw) else {
-        return "Unsupported plan format".into();
+type Change = (String, Vec<(&'static str, String)>);
+
+/// What the user is asked to agree to: each ref with its facts. None if the plan cannot be read.
+fn plan_changes(raw: &str) -> Option<Vec<Change>> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    let Some(changes) = value["changes"].as_array() else {
+        return Some(Vec::new());
     };
-    value["changes"]
-        .as_array()
-        .map(|changes| {
-            changes
-                .iter()
-                .map(|c| {
-                    format!(
-                        "{}\nSource: {}\nDownload: {} bytes · Installed: {} bytes",
-                        c["package"].as_str().unwrap_or("Unknown"),
-                        c["repository"].as_str().unwrap_or("Unknown"),
-                        c["download_bytes"],
-                        c["installed_bytes"]
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        })
-        .unwrap_or_else(|| "No package changes".into())
+    let size = |v: &Value| v.as_u64().filter(|n| *n > 0).map(|n| glib::format_size(n).to_string()).unwrap_or_default();
+    Some(
+        changes
+            .iter()
+            .map(|c| {
+                // libflatpak's operation types.
+                let action = match c["action"].as_u64() {
+                    Some(0 | 2) => "Install",
+                    Some(1) => "Update",
+                    Some(3) => "Remove",
+                    _ => "",
+                };
+                let mut rows = vec![
+                    ("Action", action.to_string()),
+                    ("Source", c["repository"].as_str().unwrap_or("").to_string()),
+                    ("Download", size(&c["download_bytes"])),
+                    ("Installed size", size(&c["installed_bytes"])),
+                ];
+                rows.retain(|(_, value)| !value.is_empty());
+                (c["package"].as_str().unwrap_or("Unknown").to_string(), rows)
+            })
+            .collect(),
+    )
+}
+/// The changes, scrolled when there are many, and what approving them needs.
+fn review_list(plan: Option<Vec<Change>>) -> gtk4::Box {
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let line = |text: &str| {
+        let label = gtk4::Label::new(Some(text));
+        label.set_wrap(true);
+        label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        label.set_max_width_chars(46);
+        label.set_justify(gtk4::Justification::Center);
+        label
+    };
+    match plan {
+        None => list.append(&line("Unsupported plan format")),
+        Some(changes) if changes.is_empty() => list.append(&line("No package changes")),
+        Some(changes) => {
+            for (package, rows) in changes {
+                let change = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let name = line(&package);
+                name.add_css_class("heading");
+                change.append(&name);
+                change.append(&fact_grid(&rows));
+                list.append(&change);
+            }
+        }
+    }
+    let scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .child(&list)
+        .build();
+    let review = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+    review.append(&scroll);
+    review.append(&line("Administrator approval is required. This review expires in five minutes."));
+    review
 }
 fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::Label) {
     glib::MainContext::default().spawn_local(async move {
@@ -257,7 +302,8 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
         let Some((id,_,_,details))=plan else {status.set_text("Archon returned an unsupported plan format");return};
         let dialog=adw::MessageDialog::builder().transient_for(&parent).modal(true)
             .heading(format!("Review {action}"))
-            .body(format!("Apps from Flathub, a third-party app repository\n\n{}\n\nAdministrator approval is required. This review expires in five minutes.",readable_plan(&details))).build();
+            .body("Apps from Flathub, a third-party app repository").build();
+        dialog.set_extra_child(Some(&review_list(plan_changes(&details))));
         dialog.add_responses(&[("cancel","Cancel"),("commit","Authorize and apply")]);
         dialog.set_response_appearance("commit",adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("cancel"));dialog.set_close_response("cancel");
@@ -937,6 +983,18 @@ mod card_tests {
     fn the_app_id_is_taken_from_a_full_ref() {
         assert_eq!(app_id("app/org.videolan.VLC/x86_64/stable"), "org.videolan.VLC");
         assert_eq!(app_id("org.videolan.VLC"), "org.videolan.VLC");
+    }
+
+    #[test]
+    fn a_review_keeps_every_change_and_shows_sizes_in_megabytes() {
+        let raw = r#"{"changes":[
+            {"action":0,"package":"runtime/org.kde.Platform/x86_64/6.9","repository":"flathub","download_bytes":45000000,"installed_bytes":102000000},
+            {"action":3,"package":"app/org.example.A/x86_64/stable","repository":"","download_bytes":0,"installed_bytes":null}]}"#;
+        let changes = plan_changes(raw).unwrap();
+        assert_eq!(changes[0].0, "runtime/org.kde.Platform/x86_64/6.9");
+        assert_eq!(changes[0].1, [("Action", "Install".to_string()), ("Source", "flathub".into()), ("Download", "45.0\u{a0}MB".into()), ("Installed size", "102.0\u{a0}MB".into())]);
+        assert_eq!(changes[1], ("app/org.example.A/x86_64/stable".to_string(), vec![("Action", "Remove".to_string())]));
+        assert_eq!(plan_changes("not json"), None);
     }
 
     #[test]

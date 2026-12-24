@@ -156,7 +156,7 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     details.response("action");
     wait(|| dialog("Review install").is_some());
     let review = dialog("Review install").unwrap();
-    assert!(review.body().contains("ArchonTestPlatform"));
+    assert!(contains(review.upcast_ref(), "ArchonTestPlatform"));
     capture("confirmation");
     review.response("cancel");
     wait(|| contains(&root, "Plan cancelled"));
