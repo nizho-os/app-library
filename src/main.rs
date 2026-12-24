@@ -55,7 +55,8 @@ const CSS: &str = "
 .al-card { padding: 16px; border-radius: 12px; }
 .al-card:hover { background-color: alpha(@card_fg_color, 0.04); }
 .al-card label { color: @card_fg_color; }
-.al-card label.dim-label { color: alpha(@card_fg_color, 0.62); }
+/* libadwaita fades dim text; a solid grey keeps it at 4.5:1 or more in both looks. */
+label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
 .al-name { font-weight: 600; font-size: 15px; }
 .al-dev { font-size: 13px; }
 .al-sum { font-size: 13.5px; }
