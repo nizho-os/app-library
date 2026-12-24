@@ -151,7 +151,7 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     button(&root, "Details").emit_clicked();
     wait(|| dialog("org.nizho.ArchonTest").is_some());
     let details = dialog("org.nizho.ArchonTest").unwrap();
-    assert!(details.body().contains("ArchonTestPlatform"));
+    assert!(contains(details.upcast_ref(), "ArchonTestPlatform"));
     capture("details");
     details.response("action");
     wait(|| dialog("Review install").is_some());

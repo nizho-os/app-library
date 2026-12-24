@@ -279,14 +279,40 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
         });dialog.present();
     });
 }
+fn fact_grid(rows: &[(&str, String)]) -> gtk4::Grid {
+    let grid = gtk4::Grid::new();
+    grid.set_column_spacing(16);
+    grid.set_row_spacing(8);
+    grid.set_halign(gtk4::Align::Center);
+    for (line, (name, value)) in rows.iter().enumerate() {
+        let name = gtk4::Label::new(Some(name));
+        name.add_css_class("dim-label");
+        name.set_xalign(0.0);
+        name.set_yalign(0.0);
+        let value = gtk4::Label::new(Some(value));
+        value.set_xalign(0.0);
+        value.set_wrap(true);
+        value.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        value.set_max_width_chars(34);
+        grid.attach(&name, 0, line as i32, 1, 1);
+        grid.attach(&value, 1, line as i32, 1, 1);
+    }
+    grid
+}
 fn details(parent: gtk4::Window, package: Package, status: gtk4::Label) {
     glib::MainContext::default().spawn_local(async move {
         let result=call("GetPackageDetails",Some(&(package.0.clone(),package.4.clone()).to_variant()),false).await;
-        let body=match result {
-            Ok(value)=>value.get::<(String,)>().map(|v|v.0).and_then(|s|serde_json::from_str::<Value>(&s).ok()).map(|v|format!("{}\n\nVersion/commit: {}\nRepository: {}\nTrust: {}\nInstalled size: {} bytes\nDownload: {} bytes\n\n{}",package.0,package.3,package.4,package.9,v["installed_bytes"],v["download_bytes"],format!("{}\n\nDependencies: {}\nLicense: {}\nHomepage: {}",v["description"].as_str().unwrap_or("Description not provided"),v["dependencies"].as_str().unwrap_or("Not provided"),v["license"].as_str().unwrap_or("Not provided"),v["homepage"].as_str().unwrap_or("Not provided")))).unwrap_or_else(||"Unsupported details format".into()),
-            Err(e)=>format!("Details unavailable: {e}"),
+        let (body,rows)=match result {
+            Ok(value)=>match value.get::<(String,)>().and_then(|v|serde_json::from_str::<Value>(&v.0).ok()) {
+                Some(v)=>(v["description"].as_str().unwrap_or("").to_string(),detail_rows(&package,&v)),
+                None=>("Unsupported details format".into(),Vec::new()),
+            },
+            Err(e)=>(format!("Details unavailable: {e}"),Vec::new()),
         };
         let dialog=adw::MessageDialog::builder().transient_for(&parent).heading(&package.1).modal(true).body(body).build();
+        if !rows.is_empty() {
+            dialog.set_extra_child(Some(&fact_grid(&rows)));
+        }
         dialog.add_responses(&[("close","Close"),("action",if package.6 {"Remove…"} else {"Install…"})]);
         dialog.set_default_response(Some("close"));dialog.set_close_response("close");
         dialog.connect_response(Some("action"),move |dialog,_|{dialog.close();plan(parent.clone(),if package.6 {"remove"}else{"install"}.into(),package.clone(),status.clone())});
@@ -391,6 +417,26 @@ fn card_line(installed: bool, version: &str, repository: Option<&str>) -> String
     }
     line.extend(repository);
     line.join(" · ")
+}
+
+/// The details window's facts; what the service did not give is left out.
+fn detail_rows(package: &Package, extra: &Value) -> Vec<(&'static str, String)> {
+    let text = |key: &str| extra[key].as_str().unwrap_or("").to_string();
+    let size = |key: &str| extra[key].as_u64().filter(|n| *n > 0).map(glib::format_size).map(|s| s.to_string()).unwrap_or_default();
+    let version = if is_commit(&package.3) { "Commit" } else { "Version" };
+    let mut rows = vec![
+        ("App ID", package.0.clone()),
+        (version, package.3.clone()),
+        ("Repository", package.4.clone()),
+        ("Trust", package.9.clone()),
+        ("Installed size", size("installed_bytes")),
+        ("Download", size("download_bytes")),
+        ("Dependencies", text("dependencies")),
+        ("License", text("license")),
+        ("Homepage", text("homepage")),
+    ];
+    rows.retain(|(_, value)| !value.is_empty());
+    rows
 }
 
 /// One package as a card like Explore's. The caller puts the button under the text.
@@ -895,6 +941,16 @@ mod card_tests {
         let commit = "ab".repeat(32);
         assert_eq!(card_line(true, &commit, None), "Installed");
         assert_eq!(card_line(false, "3.0", Some("flathub")), "Available \u{b7} 3.0 \u{b7} flathub");
+    }
+
+    #[test]
+    fn missing_details_are_left_out() {
+        let commit = "ab".repeat(32);
+        let package: Package = ("org.example.A".into(), "A".into(), String::new(), commit.clone(), "flathub".into(), String::new(), false, 0, 0, "Signature check required".into());
+        let rows = detail_rows(&package, &serde_json::json!({"installed_bytes": 123_456_789u64, "download_bytes": 0, "license": ""}));
+        let names: Vec<_> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(names, ["App ID", "Commit", "Repository", "Trust", "Installed size"]);
+        assert!(rows[4].1.ends_with("MB"), "{}", rows[4].1);
     }
 }
 
