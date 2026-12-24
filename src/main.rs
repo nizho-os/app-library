@@ -245,6 +245,8 @@ fn build_ui(app: &adw::Application) {
     window.set_content(Some(&split));
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+    // A fixed search width would stop the window, and clip the page, below about 520 px.
+    bp.add_setter(&search, "width-request", Some(&(-1).to_value()));
     window.add_breakpoint(bp);
 
     let st: S = Rc::new(St {
