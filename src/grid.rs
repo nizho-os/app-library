@@ -1,0 +1,149 @@
+//! The card grid: as many equal columns as the width holds, on whole pixels, filled row by row.
+//! It can stop after a number of whole rows; which cards those are follows the width.
+
+use std::cell::{Cell, RefCell};
+
+use gtk4::prelude::*;
+use gtk4::subclass::prelude::*;
+use gtk4::{glib, Orientation, SizeRequestMode, Widget};
+
+const GAP: i32 = 16;
+/// A column and its gap. A card is never narrower than 290 px while two or more fit.
+const STEP: i32 = 306;
+
+fn columns(width: i32) -> i32 {
+    ((width + GAP) / STEP).max(1)
+}
+
+/// Left edge and width of column `i` of `n` in `width` px.
+fn column(i: i32, n: i32, width: i32) -> (i32, i32) {
+    let x = i * (width + GAP) / n;
+    (x, (i + 1) * (width + GAP) / n - GAP - x)
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct CardLayout {
+        /// Whole rows to show, 0 for all of them.
+        pub rows: Cell<i32>,
+        pub cols: Cell<i32>,
+        #[allow(clippy::type_complexity)]
+        pub on_columns: RefCell<Option<std::rc::Rc<dyn Fn(usize)>>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for CardLayout {
+        const NAME: &'static str = "NizhoCardLayout";
+        type Type = super::CardLayout;
+        type ParentType = gtk4::LayoutManager;
+    }
+
+    impl ObjectImpl for CardLayout {}
+
+    impl LayoutManagerImpl for CardLayout {
+        fn request_mode(&self, _widget: &Widget) -> SizeRequestMode {
+            SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, widget: &Widget, orientation: Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let cards = cards(widget);
+            let min_width = cards.iter().map(|c| c.measure(Orientation::Horizontal, -1).0).max().unwrap_or(0);
+            if orientation == Orientation::Horizontal {
+                return (min_width, min_width, -1, -1);
+            }
+            let width = for_size.max(min_width);
+            let n = columns(width);
+            let shown = self.shown(cards.len(), n);
+            let rows = (shown as i32 + n - 1) / n;
+            let h = row_height(&cards[..shown], column(0, n, width).1);
+            let total = (rows * (h + GAP) - GAP).max(0);
+            (total, total, -1, -1)
+        }
+
+        fn allocate(&self, widget: &Widget, width: i32, _height: i32, _baseline: i32) {
+            let cards = cards(widget);
+            let n = columns(width);
+            let shown = self.shown(cards.len(), n);
+            let h = row_height(&cards[..shown], column(0, n, width).1);
+            for (i, c) in cards.iter().enumerate() {
+                c.set_child_visible(i < shown);
+                if i >= shown {
+                    continue;
+                }
+                let (col, row) = (i as i32 % n, i as i32 / n);
+                let (x, w) = column(col, n, width);
+                c.size_allocate(&gtk4::Allocation::new(x, row * (h + GAP), w, h), -1);
+            }
+            if self.cols.replace(n) != n {
+                if let Some(f) = self.on_columns.borrow().clone() {
+                    // Not from inside a layout pass: `f` may show or hide other widgets.
+                    glib::idle_add_local_once(move || f(n as usize));
+                }
+            }
+        }
+    }
+
+    impl CardLayout {
+        fn shown(&self, total: usize, n: i32) -> usize {
+            match self.rows.get() {
+                0 => total,
+                rows => total.min((rows * n) as usize),
+            }
+        }
+    }
+
+    fn cards(widget: &Widget) -> Vec<Widget> {
+        std::iter::successors(widget.first_child(), |c| c.next_sibling()).filter(|c| c.is_visible()).collect()
+    }
+
+    /// Every row is as tall as the tallest card, so the grid reads as one.
+    fn row_height(cards: &[Widget], width: i32) -> i32 {
+        cards.iter().map(|c| c.measure(Orientation::Vertical, width).1).max().unwrap_or(0)
+    }
+}
+
+glib::wrapper! {
+    pub struct CardLayout(ObjectSubclass<imp::CardLayout>) @extends gtk4::LayoutManager;
+}
+
+/// A grid for cards: append them to the box it returns. `rows` of 0 shows them all.
+/// `on_columns` hears the number of columns whenever it changes.
+pub fn card_grid(rows: i32, on_columns: Option<std::rc::Rc<dyn Fn(usize)>>) -> gtk4::Box {
+    let layout: CardLayout = glib::Object::new();
+    layout.imp().rows.set(rows);
+    layout.imp().on_columns.replace(on_columns);
+    let b = gtk4::Box::new(Orientation::Horizontal, 0);
+    b.set_layout_manager(Some(layout));
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_follow_the_width() {
+        // Window width less the 260 px sidebar and two 40 px margins.
+        for (window, n) in [(1096, 2), (1366, 3), (1920, 5), (2560, 7)] {
+            assert_eq!(columns(window - 260 - 80), n, "{window}");
+        }
+        assert_eq!(columns(340), 1);
+        assert_eq!(columns(0), 1);
+    }
+
+    #[test]
+    fn columns_are_whole_pixels_and_fill_the_width() {
+        for width in 290..2400 {
+            let n = columns(width);
+            assert_eq!(column(0, n, width).0, 0);
+            let (x, w) = column(n - 1, n, width);
+            assert_eq!(x + w, width);
+            for i in 1..n {
+                let (px, pw) = column(i - 1, n, width);
+                assert_eq!(column(i, n, width).0 - px - pw, GAP);
+            }
+        }
+    }
+}

@@ -6,6 +6,7 @@ mod app;
 #[cfg(feature = "archon")]
 mod archon;
 mod catalog;
+mod grid;
 #[cfg(feature = "archon")]
 mod packages;
 #[cfg(all(test, feature = "archon"))]
@@ -61,6 +62,8 @@ const CSS: &str = "
 .al-verified { color: @accent; }
 .al-h1 { font-size: 26px; font-weight: 600; }
 .al-h2 { font-size: 15px; font-weight: 600; }
+.al-all { min-height: 0; padding: 2px 8px; }
+.al-back { margin-left: -8px; margin-bottom: 8px; }
 .al-sub { font-size: 14px; }
 .al-fact-k { font-size: 12px; }
 .al-fact-v { font-size: 15px; font-weight: 600; }
@@ -531,22 +534,29 @@ fn refresh_page(st: &S) {
 
 // ── Pages ────────────────────────────────────────────────────────────────────
 
-fn scaffold(title: &str, sub: &str) -> (gtk4::ScrolledWindow, gtk4::Box) {
+/// A page with a title. Card grids are `wide` and use the whole window; pages of rows keep a
+/// limit, so a row's button stays near its name.
+fn scaffold(title: &str, sub: &str, wide: bool) -> (gtk4::ScrolledWindow, gtk4::Box) {
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     body.set_margin_top(28);
     body.set_margin_bottom(40);
-    body.set_margin_start(36);
-    body.set_margin_end(36);
+    let side = if wide { 40 } else { 36 };
+    body.set_margin_start(side);
+    body.set_margin_end(side);
     body.append(&label(title, &["al-h1"]));
     if !sub.is_empty() {
         let s = label(sub, &["al-sub", "dim-label"]);
         s.set_margin_top(6);
         body.append(&s);
     }
-    let clamp = adw::Clamp::builder().maximum_size(1120).tightening_threshold(900).child(&body).build();
     let sc = gtk4::ScrolledWindow::new();
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
-    sc.set_child(Some(&clamp));
+    if wide {
+        sc.set_child(Some(&body));
+    } else {
+        let clamp = adw::Clamp::builder().maximum_size(1120).tightening_threshold(900).child(&body).build();
+        sc.set_child(Some(&clamp));
+    }
     (sc, body)
 }
 
@@ -563,6 +573,22 @@ fn heading(body: &gtk4::Box, title: &str, note: &str) {
         h.append(&n);
     }
     body.append(&h);
+}
+
+/// A heading over a card grid: the note and anything added later stay beside the title,
+/// however wide the window is.
+fn shelf_heading(body: &gtk4::Box, title: &str, note: &str) -> gtk4::Box {
+    let h = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+    h.set_margin_top(30);
+    h.set_margin_bottom(14);
+    let t = label(title, &["al-h2"]);
+    t.set_wrap_mode(gtk4::pango::WrapMode::Word);
+    h.append(&t);
+    let n = label(note, &["caption", "dim-label"]);
+    n.set_valign(gtk4::Align::Center);
+    h.append(&n);
+    body.append(&h);
+    h
 }
 
 fn grid(cols: u32) -> gtk4::FlowBox {
@@ -598,7 +624,7 @@ fn publisher(a: &App) -> gtk4::Box {
     let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
     let name = if a.developer.is_empty() { "Unknown publisher" } else { a.developer.as_str() };
     let l = label(name, &["al-dev", "dim-label"]);
-    l.set_max_width_chars(20);
+    l.set_max_width_chars(40);
     l.set_wrap(false);
     l.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     b.append(&l);
@@ -609,13 +635,13 @@ fn publisher(a: &App) -> gtk4::Box {
 }
 
 /// One app card. `about` replaces Flathub's summary (Nizho's own line for its picks).
-fn card(st: &S, a: Option<&App>, name: &str, about: &str, id: &str) -> gtk4::Button {
+fn card(st: &S, a: Option<&App>, name: &str, about: &str, id: &str, lines: i32) -> gtk4::Button {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.append(&app_icon(a, 52));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
     let n = label(name, &["al-name"]);
-    n.set_max_width_chars(18);
+    n.set_max_width_chars(32);
     n.set_wrap(false);
     n.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     col.append(&n);
@@ -623,11 +649,11 @@ fn card(st: &S, a: Option<&App>, name: &str, about: &str, id: &str) -> gtk4::But
         col.append(&publisher(a));
     }
     let s = label(about, &["al-sum"]);
-    // FlowBox fits cards by natural width; keep it small so three fit on a laptop.
+    // Keeps the card's minimum small; the grid decides the width.
     s.set_max_width_chars(22);
     s.set_width_chars(16);
     s.set_margin_top(5);
-    s.set_lines(2);
+    s.set_lines(lines);
     s.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     col.append(&s);
     row.append(&col);
@@ -660,7 +686,7 @@ fn show(st: &S, idx: usize) {
 fn show_section_page(st: &S, idx: usize) {
     #[cfg(feature = "archon")]
     if idx == SYSTEM {
-        let (sc, body) = scaffold("System apps", "Apps installed for every account. Archon, Nizho's system package service, makes every change.");
+        let (sc, body) = scaffold("System apps", "Apps installed for every account. Archon, Nizho's system package service, makes every change.", false);
         body.append(&packages::page());
         st.nav.push(&adw::NavigationPage::new(&sc, "System apps"));
         return;
@@ -710,16 +736,29 @@ fn status_block(st: &S, body: &gtk4::Box) -> bool {
 }
 
 fn explore_page(st: &S) -> adw::NavigationPage {
-    let (sc, body) = scaffold("Explore", "Apps from Flathub. Before you install one, its page shows what it can reach.");
+    let (sc, body) = scaffold("Explore", "Apps from Flathub. Before you install one, its page shows what it can reach.", true);
     let ready = status_block(st, &body);
     let apps = st.apps.borrow().clone();
     if !st.picks.is_empty() {
-        heading(&body, "Picked by Nizho", "A selection, not an audit");
-        let g = grid(3);
-        for p in &st.picks {
-            g.insert(&card(st, find(&apps, &p.id), &p.name, &p.about, &p.id), -1);
+        let h = shelf_heading(&body, "Picked by Nizho", "A selection, not an audit");
+        let all = gtk4::Button::new();
+        let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        text.append(&gtk4::Label::new(Some(&format!("Show all {}", st.picks.len()))));
+        text.append(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        all.set_child(Some(&text));
+        all.add_css_class("flat");
+        all.add_css_class("al-all");
+        all.set_valign(gtk4::Align::Center);
+        all.set_visible(false);
+        {
+            let st = st.clone();
+            all.connect_clicked(move |_| picks_page(&st));
         }
-        body.append(&g);
+        h.append(&all);
+        // Offered only while three rows do not hold every pick.
+        let total = st.picks.len();
+        let offer = move |cols: usize| all.set_visible(total > cols * ROWS as usize);
+        body.append(&picks_grid(st, ROWS, Some(Rc::new(offer))));
     }
     if ready {
         let picked: Vec<String> = st.picks.iter().map(|p| p.id.to_lowercase()).collect();
@@ -728,14 +767,57 @@ fn explore_page(st: &S) -> adw::NavigationPage {
             .filter(|a| a.verified && a.icon.is_some() && a.released > 0 && !picked.contains(&a.id.to_lowercase()))
             .collect();
         recent.sort_by_key(|a| -a.released);
-        heading(&body, "New releases on Flathub", "From verified publishers, newest first");
-        let g = grid(3);
-        for a in recent.into_iter().take(9) {
-            g.insert(&card(st, Some(a), &a.name, &a.summary, &a.id), -1);
+        shelf_heading(&body, "New releases on Flathub", "From verified publishers, newest first");
+        let g = grid::card_grid(ROWS, None);
+        // Enough for three rows of twelve.
+        for a in recent.into_iter().take(36) {
+            g.append(&card(st, Some(a), &a.name, &a.summary, &a.id, 2));
         }
         body.append(&g);
     }
     adw::NavigationPage::new(&sc, "Explore")
+}
+
+/// Rows of each shelf on Explore.
+const ROWS: i32 = 3;
+
+fn picks_grid(st: &S, rows: i32, on_columns: Option<Rc<dyn Fn(usize)>>) -> gtk4::Box {
+    let apps = st.apps.borrow().clone();
+    let g = grid::card_grid(rows, on_columns);
+    for p in &st.picks {
+        // Explore shows the first sentence of Nizho's line; "Show all" shows the whole of it.
+        let (about, lines) = if rows == 0 { (p.about.clone(), 5) } else { (first_sentence(&p.about), 2) };
+        g.append(&card(st, find(&apps, &p.id), &p.name, &about, &p.id, lines));
+    }
+    g
+}
+
+fn first_sentence(text: &str) -> String {
+    text.split_once(". ").map_or_else(|| text.to_string(), |(first, _)| format!("{first}."))
+}
+
+/// Every one of Nizho's picks, reached from Explore.
+fn picks_page(st: &S) {
+    let (sc, body) = scaffold("Picked by Nizho", "A selection, not an audit.", true);
+    let g = picks_grid(st, 0, None);
+    g.set_margin_top(22);
+    body.append(&g);
+    // The header bar is outside the page stack and has no way back of its own.
+    let back = gtk4::Button::new();
+    let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    text.append(&gtk4::Image::from_icon_name("go-previous-symbolic"));
+    text.append(&gtk4::Label::new(Some("Explore")));
+    back.set_child(Some(&text));
+    back.set_halign(gtk4::Align::Start);
+    for c in ["flat", "al-all", "al-back"] {
+        back.add_css_class(c);
+    }
+    let nav = st.nav.clone();
+    back.connect_clicked(move |_| {
+        nav.pop();
+    });
+    body.prepend(&back);
+    st.nav.push(&adw::NavigationPage::new(&sc, "Picked by Nizho"));
 }
 
 fn in_section(a: &App, idx: usize) -> bool {
@@ -749,7 +831,7 @@ fn in_section(a: &App, idx: usize) -> bool {
 }
 
 fn paged_grid(st: &S, body: &gtk4::Box, list: Rc<Vec<usize>>) {
-    let g = grid(3);
+    let g = grid::card_grid(0, None);
     body.append(&g);
     let more = gtk4::Button::with_label("Show more");
     more.set_halign(gtk4::Align::Center);
@@ -767,7 +849,7 @@ fn paged_grid(st: &S, body: &gtk4::Box, list: Rc<Vec<usize>>) {
             let from = shown.get();
             for &i in list.iter().skip(from).take(PAGE) {
                 let a = &apps[i];
-                g.insert(&card(&st, Some(a), &a.name, &a.summary, &a.id), -1);
+                g.append(&card(&st, Some(a), &a.name, &a.summary, &a.id, 2));
             }
             shown.set((from + PAGE).min(list.len()));
             more.set_visible(shown.get() < list.len());
@@ -786,7 +868,7 @@ fn category_page(st: &S, idx: usize) -> adw::NavigationPage {
     } else {
         String::new()
     };
-    let (sc, body) = scaffold(title, &sub);
+    let (sc, body) = scaffold(title, &sub, true);
     if status_block(st, &body) {
         let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         spacer.set_margin_top(22);
@@ -820,7 +902,7 @@ fn results(st: &S, q: &str) {
         1 => "1 app".into(),
         n => format!("{n} apps"),
     };
-    let (sc, body) = scaffold(&title, &sub);
+    let (sc, body) = scaffold(&title, &sub, true);
     if status_block(st, &body) {
         if hits.is_empty() {
             let l = label(&format!("No app on Flathub matches “{q}”."), &["dim-label"]);
@@ -1359,7 +1441,7 @@ async fn update(st: &S, id: Option<&str>) {
 }
 
 fn installed_page(st: &S) -> adw::NavigationPage {
-    let (sc, body) = scaffold("Installed & updates", "");
+    let (sc, body) = scaffold("Installed & updates", "", false);
     let ups = st.updates.borrow().clone();
     let inst = st.installed.borrow().clone();
 
@@ -1517,6 +1599,13 @@ fn about(st: &S) {
 #[cfg(test)]
 mod progress_tests {
     use super::*;
+
+    #[test]
+    fn a_pick_is_introduced_by_its_first_sentence() {
+        assert_eq!(first_sentence("Video editor. Used in place of Final Cut."), "Video editor.");
+        assert_eq!(first_sentence("Opens .docx files."), "Opens .docx files.");
+        assert_eq!(first_sentence("Email."), "Email.");
+    }
 
     #[test]
     fn progress_fields_are_read_in_order() {
