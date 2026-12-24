@@ -53,6 +53,8 @@ const INSTALLED: usize = 100;
 const SYSTEM: usize = 101;
 
 const CSS: &str = "
+/* One corner shape for the buttons of a window; the pill stays for pages. */
+window.messagedialog .response-area button, window.messagedialog .response-area button.suggested-action { border-radius: 12px; }
 .al-card { padding: 16px; border-radius: 12px; }
 .al-card:hover { background-color: alpha(@card_fg_color, 0.04); }
 /* A card that only holds a button does not light up itself. */

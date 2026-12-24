@@ -410,7 +410,7 @@ fn fact_grid(rows: &[(&str, String)]) -> gtk4::Grid {
         value.set_xalign(0.0);
         value.set_wrap(true);
         value.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        value.set_max_width_chars(34);
+        value.set_max_width_chars(if rows.iter().any(|r| r.1.len() >= 48) { 66 } else { 40 });
         grid.attach(&name, 0, line as i32, 1, 1);
         grid.attach(&value, 1, line as i32, 1, 1);
     }
@@ -451,6 +451,9 @@ fn details(parent: gtk4::Window, package: Package, status: gtk4::Label, update: 
         if !rows.is_empty() {
             content.append(&fact_grid(&rows));
         }
+        // Wide enough that ids stay on one line, where the screen allows.
+        let long = rows.iter().any(|r| r.1.len() >= 48);
+        content.set_size_request((parent.width() - 96).clamp(300, if long { 680 } else { 460 }), -1);
         dialog.set_extra_child(Some(&scrolled(&content,360)));
         let action=if update {"update"} else if package.6 {"remove"} else {"install"};
         dialog.add_responses(&[("close","Close"),("action",if update {"Update…"} else if package.6 {"Remove…"} else {"Install…"})]);
@@ -690,6 +693,11 @@ fn card_line(installed: bool, version: &str, repository: Option<&str>) -> String
     line.join(" · ")
 }
 
+/// The service's one trust value in words; anything else is marked as unknown.
+fn trust_words(trust: &str) -> String {
+    if trust == "signature-required" { "Signature verification required".into() } else { format!("Unknown (\"{}\")", clean(trust)) }
+}
+
 /// The details window's facts; what the service did not give is left out.
 fn detail_rows(package: &Package, extra: &Value, update: bool, apps: &[App]) -> Vec<(&'static str, String)> {
     let text = |key: &str| extra[key].as_str().unwrap_or("").to_string();
@@ -712,7 +720,7 @@ fn detail_rows(package: &Package, extra: &Value, update: bool, apps: &[App]) -> 
         ("Installed commit", installed.unwrap_or_default().to_string()),
         (version, package.3.clone()),
         ("Repository", package.4.clone()),
-        ("Trust", package.9.clone()),
+        ("Trust", trust_words(&package.9)),
         ("Installed size", size("installed_bytes")),
         ("Download", size("download_bytes")),
         ("Dependencies", dependencies),
@@ -1293,6 +1301,12 @@ mod card_tests {
         let repository = serde_json::json!({"id": "flathub", "url": "https://example.invalid/repo", "enabled": true, "signature_required": true});
         assert_eq!(repository_entry(&repository), "flathub\nhttps://example.invalid/repo\nTurned on · Signature verification required");
         assert_eq!(plain_description("\n      One.\n\n      Two.  \n"), "One.\nTwo.");
+    }
+
+    #[test]
+    fn only_the_known_trust_value_is_put_in_words() {
+        assert_eq!(trust_words("signature-required"), "Signature verification required");
+        assert_eq!(trust_words("verified"), "Unknown (\"verified\")");
     }
 
     #[test]
