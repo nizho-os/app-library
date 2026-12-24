@@ -212,12 +212,8 @@ fn text(value: &str) -> gtk4::Label {
     label.set_selectable(true);
     label
 }
-fn version_label(value: &str) -> String {
-    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        format!("Commit {}", &value[..12])
-    } else {
-        value.to_string()
-    }
+fn is_commit(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn local_time(seconds: u64) -> String {
@@ -387,8 +383,18 @@ fn icon_slot(id: &str, name: &str) -> gtk4::Box {
     slot
 }
 
+/// "Installed" or "Available", then the version. A commit id is not a version.
+fn card_line(installed: bool, version: &str, repository: Option<&str>) -> String {
+    let mut line = vec![if installed { "Installed" } else { "Available" }];
+    if !version.is_empty() && !is_commit(version) {
+        line.push(version);
+    }
+    line.extend(repository);
+    line.join(" · ")
+}
+
 /// One package as a card like Explore's. The caller puts the button under the text.
-fn package_card(package: &Package) -> (gtk4::Box, gtk4::Box) {
+fn package_card(package: &Package, repository: Option<&str>) -> (gtk4::Box, gtk4::Box) {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
     row.append(&icon_slot(&package.0, &package.1));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
@@ -398,8 +404,7 @@ fn package_card(package: &Package) -> (gtk4::Box, gtk4::Box) {
     name.set_wrap(false);
     name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     col.append(&name);
-    let installed = if package.6 { "Installed" } else { "Available" };
-    let facts = crate::label(&format!("{installed} · {} · {}", version_label(&package.3), package.4), &["al-dev", "dim-label"]);
+    let facts = crate::label(&card_line(package.6, &package.3, repository), &["al-dev", "dim-label"]);
     facts.set_max_width_chars(22);
     col.append(&facts);
     let summary = if package.2.is_empty() { "No summary provided" } else { &package.2 };
@@ -580,8 +585,10 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                 } else {
                     "Apps from Flathub, a third-party repository · Signature verification required"
                 });
+                // Naming the repository tells nothing when there is only one.
+                let several = rows.iter().any(|p| p.4 != rows[0].4);
                 for package in rows {
-                    let (card, col) = package_card(&package);
+                    let (card, col) = package_card(&package, several.then_some(package.4.as_str()));
                     let action = gtk4::Button::with_label(if kind == "updates" {
                         "Update…"
                     } else {
@@ -881,6 +888,13 @@ mod card_tests {
         assert_eq!(tile_letter("\u{ba4}\u{bae}\u{bbf}\u{bb4}\u{bcd}"), "\u{ba4}");
         assert_eq!(tile_letter("\u{e9}cole"), "\u{c9}");
         assert_eq!(tile_letter("..."), "?");
+    }
+
+    #[test]
+    fn a_commit_is_not_shown_as_a_version_on_a_card() {
+        let commit = "ab".repeat(32);
+        assert_eq!(card_line(true, &commit, None), "Installed");
+        assert_eq!(card_line(false, "3.0", Some("flathub")), "Available \u{b7} 3.0 \u{b7} flathub");
     }
 }
 
