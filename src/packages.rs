@@ -488,7 +488,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                 scroll.set_visible(true);
                 status.set_visible(true);
                 status.set_text(if kind == "updates" {
-                    "Application updates · System deployment status is shown below"
+                    "Application updates · System deployment status is shown above"
                 } else {
                     "Apps from Flathub, a third-party repository · Signature verification required"
                 });
