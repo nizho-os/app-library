@@ -344,6 +344,11 @@ enum IconSource {
     Letter,
 }
 
+/// The service names an app by its full Flatpak ref, app/ID/arch/branch; icons go by the ID.
+fn app_id(package: &str) -> &str {
+    package.strip_prefix("app/").and_then(|rest| rest.split('/').next()).unwrap_or(package)
+}
+
 /// Where an app's icon comes from, by its id only: never guessed from the name.
 fn icon_source(apps: &[App], id: &str, exports: &[PathBuf], themed: impl Fn(&str) -> bool) -> IconSource {
     if let Some(icon) = crate::find(apps, id).and_then(|a| a.icon.clone()) {
@@ -372,6 +377,7 @@ fn tile_letter(name: &str) -> String {
 }
 
 fn fill_icon(slot: &gtk4::Box, id: &str, name: &str) {
+    let id = app_id(id);
     let apps = CATALOG.with(|c| c.borrow().clone());
     let theme = gtk4::IconTheme::for_display(&slot.display());
     let image = |image: gtk4::Image| {
@@ -435,7 +441,8 @@ fn detail_rows(package: &Package, extra: &Value) -> Vec<(&'static str, String)> 
         ("License", text("license")),
         ("Homepage", text("homepage")),
     ];
-    rows.retain(|(_, value)| !value.is_empty());
+    // The service writes "Not provided" for a runtime it does not know.
+    rows.retain(|(_, value)| !value.is_empty() && value != "Not provided");
     rows
 }
 
@@ -927,6 +934,12 @@ mod card_tests {
     }
 
     #[test]
+    fn the_app_id_is_taken_from_a_full_ref() {
+        assert_eq!(app_id("app/org.videolan.VLC/x86_64/stable"), "org.videolan.VLC");
+        assert_eq!(app_id("org.videolan.VLC"), "org.videolan.VLC");
+    }
+
+    #[test]
     fn the_letter_tile_keeps_the_whole_first_letter() {
         assert_eq!(tile_letter("vlc"), "V");
         assert_eq!(tile_letter("  (old) tool"), "O");
@@ -947,7 +960,7 @@ mod card_tests {
     fn missing_details_are_left_out() {
         let commit = "ab".repeat(32);
         let package: Package = ("org.example.A".into(), "A".into(), String::new(), commit.clone(), "flathub".into(), String::new(), false, 0, 0, "Signature check required".into());
-        let rows = detail_rows(&package, &serde_json::json!({"installed_bytes": 123_456_789u64, "download_bytes": 0, "license": ""}));
+        let rows = detail_rows(&package, &serde_json::json!({"installed_bytes": 123_456_789u64, "download_bytes": 0, "license": "", "dependencies": "Not provided"}));
         let names: Vec<_> = rows.iter().map(|r| r.0).collect();
         assert_eq!(names, ["App ID", "Commit", "Repository", "Trust", "Installed size"]);
         assert!(rows[4].1.ends_with("MB"), "{}", rows[4].1);
