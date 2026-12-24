@@ -21,6 +21,16 @@ fn column(i: i32, n: i32, width: i32) -> (i32, i32) {
     (x, (i + 1) * (width + GAP) / n - GAP - x)
 }
 
+/// How many of `total` cards to show in `n` columns.
+fn shown(total: usize, rows: i32, whole: bool, n: i32) -> usize {
+    let n = n as usize;
+    let total = if whole && total >= n { total - total % n } else { total };
+    match rows as usize {
+        0 => total,
+        rows => total.min(rows * n),
+    }
+}
+
 mod imp {
     use super::*;
 
@@ -29,6 +39,8 @@ mod imp {
         /// Whole rows to show, 0 for all of them.
         pub rows: Cell<i32>,
         pub cols: Cell<i32>,
+        /// Hold back a part-filled last row, while more cards are still to come.
+        pub whole: Cell<bool>,
         #[allow(clippy::type_complexity)]
         pub on_columns: RefCell<Option<std::rc::Rc<dyn Fn(usize)>>>,
     }
@@ -87,10 +99,7 @@ mod imp {
 
     impl CardLayout {
         fn shown(&self, total: usize, n: i32) -> usize {
-            match self.rows.get() {
-                0 => total,
-                rows => total.min((rows * n) as usize),
-            }
+            shown(total, self.rows.get(), self.whole.get(), n)
         }
     }
 
@@ -119,6 +128,14 @@ pub fn card_grid(rows: i32, on_columns: Option<std::rc::Rc<dyn Fn(usize)>>) -> g
     b
 }
 
+/// While `on`, a grid made by `card_grid` shows whole rows only.
+pub fn whole_rows(grid: &gtk4::Box, on: bool) {
+    if let Some(layout) = grid.layout_manager().and_downcast::<CardLayout>() {
+        layout.imp().whole.set(on);
+        layout.layout_changed();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +148,20 @@ mod tests {
         }
         assert_eq!(columns(340), 1);
         assert_eq!(columns(0), 1);
+    }
+
+    #[test]
+    fn more_to_come_means_whole_rows_only() {
+        for n in 1..=12 {
+            for total in (60..=600).step_by(60) {
+                let got = shown(total, 0, true, n);
+                assert_eq!(got % n as usize, 0, "{total} cards in {n}");
+                assert!(total - got < n as usize);
+            }
+        }
+        // The end of the list may leave a part-filled row.
+        assert_eq!(shown(61, 0, false, 7), 61);
+        assert_eq!(shown(21, 3, false, 5), 15);
     }
 
     #[test]

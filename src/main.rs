@@ -854,6 +854,7 @@ fn paged_grid(st: &S, body: &gtk4::Box, list: Rc<Vec<usize>>) {
             }
             shown.set((from + PAGE).min(list.len()));
             more.set_visible(shown.get() < list.len());
+            grid::whole_rows(&g, shown.get() < list.len());
         }
     };
     fill();
