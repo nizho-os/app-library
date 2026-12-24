@@ -11,8 +11,15 @@ const GAP: i32 = 16;
 /// A column and its gap. A card is never narrower than 290 px while two or more fit.
 const STEP: i32 = 306;
 
-fn columns(width: i32) -> i32 {
-    ((width + GAP) / STEP).max(1)
+/// `most` of 0 puts no limit on the columns. A limited grid on a very wide window takes one
+/// column fewer still, so that a short list reaches further down the screen.
+fn columns(width: i32, most: i32) -> i32 {
+    let n = ((width + GAP) / STEP).max(1);
+    if most > 0 {
+        n.min(if width >= 2000 { most - 1 } else { most })
+    } else {
+        n
+    }
 }
 
 /// Left edge and width of column `i` of `n` in `width` px.
@@ -38,6 +45,8 @@ mod imp {
     pub struct CardLayout {
         /// Whole rows to show, 0 for all of them.
         pub rows: Cell<i32>,
+        /// Most columns, 0 for as many as fit; a short list then gets wider cards.
+        pub most: Cell<i32>,
         pub cols: Cell<i32>,
         /// Hold back a part-filled last row, while more cards are still to come.
         pub whole: Cell<bool>,
@@ -66,7 +75,7 @@ mod imp {
                 return (min_width, min_width, -1, -1);
             }
             let width = for_size.max(min_width);
-            let n = columns(width);
+            let n = columns(width, self.most.get());
             let shown = self.shown(cards.len(), n);
             let rows = (shown as i32 + n - 1) / n;
             let h = row_height(&cards[..shown], column(0, n, width).1);
@@ -76,7 +85,7 @@ mod imp {
 
         fn allocate(&self, widget: &Widget, width: i32, _height: i32, _baseline: i32) {
             let cards = cards(widget);
-            let n = columns(width);
+            let n = columns(width, self.most.get());
             let shown = self.shown(cards.len(), n);
             let h = row_height(&cards[..shown], column(0, n, width).1);
             for (i, c) in cards.iter().enumerate() {
@@ -128,6 +137,14 @@ pub fn card_grid(rows: i32, on_columns: Option<std::rc::Rc<dyn Fn(usize)>>) -> g
     b
 }
 
+/// Limits the columns of a grid made by `card_grid`, to `most` or one fewer when very wide.
+pub fn max_columns(grid: &gtk4::Box, most: i32) {
+    if let Some(layout) = grid.layout_manager().and_downcast::<CardLayout>() {
+        layout.imp().most.set(most);
+        layout.layout_changed();
+    }
+}
+
 /// While `on`, a grid made by `card_grid` shows whole rows only.
 pub fn whole_rows(grid: &gtk4::Box, on: bool) {
     if let Some(layout) = grid.layout_manager().and_downcast::<CardLayout>() {
@@ -144,10 +161,13 @@ mod tests {
     fn columns_follow_the_width() {
         // Window width less the 260 px sidebar and two 40 px margins.
         for (window, n) in [(1096, 2), (1366, 3), (1920, 5), (2560, 7)] {
-            assert_eq!(columns(window - 260 - 80), n, "{window}");
+            assert_eq!(columns(window - 260 - 80, 0), n, "{window}");
         }
-        assert_eq!(columns(340), 1);
-        assert_eq!(columns(0), 1);
+        assert_eq!(columns(340, 0), 1);
+        assert_eq!(columns(0, 0), 1);
+        assert_eq!(columns(2220, 5), 4);
+        assert_eq!(columns(1580, 5), 5);
+        assert_eq!(columns(764, 5), 2);
     }
 
     #[test]
@@ -167,7 +187,7 @@ mod tests {
     #[test]
     fn columns_are_whole_pixels_and_fill_the_width() {
         for width in 290..2400 {
-            let n = columns(width);
+            let n = columns(width, 0);
             assert_eq!(column(0, n, width).0, 0);
             let (x, w) = column(n - 1, n, width);
             assert_eq!(x + w, width);

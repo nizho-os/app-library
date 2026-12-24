@@ -900,6 +900,8 @@ fn picks_page(st: &S) {
     let (sc, body) = scaffold("Picked by Nizho", "A selection, not an audit.", true);
     let g = picks_grid(st, 0, None);
     g.set_margin_top(22);
+    // 21 picks in seven columns would leave half a large screen empty.
+    grid::max_columns(&g, 5);
     body.append(&g);
     add_back(st, &sc, &body);
     st.nav.push(&adw::NavigationPage::new(&sc, "Picked by Nizho"));
