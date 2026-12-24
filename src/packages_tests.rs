@@ -98,8 +98,8 @@ fn a_service_that_stops_mid_change_leaves_no_running_state() {
     button(&root, "Details").emit_clicked();
     wait(|| dialog("").is_some());
     dialog("").unwrap().response("action");
-    wait(|| dialog("Review install").is_some());
-    dialog("Review install").unwrap().response("commit");
+    wait(|| dialog("Install ").is_some());
+    dialog("Install ").unwrap().response("commit");
     wait(|| shown("Cancel"));
     let pid = std::env::var("NIZHO_UI_SERVICE_PID").expect("stand-in PID");
     assert!(std::process::Command::new("/usr/bin/kill").args(["-TERM", &pid]).status().unwrap().success());
@@ -154,8 +154,8 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     assert!(contains(details.upcast_ref(), "ArchonTestPlatform"));
     capture("details");
     details.response("action");
-    wait(|| dialog("Review install").is_some());
-    let review = dialog("Review install").unwrap();
+    wait(|| dialog("Install ").is_some());
+    let review = dialog("Install ").unwrap();
     assert!(contains(review.upcast_ref(), "ArchonTestPlatform"));
     capture("confirmation");
     review.response("cancel");

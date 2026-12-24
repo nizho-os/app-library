@@ -225,72 +225,125 @@ fn local_time(seconds: u64) -> String {
         .unwrap_or_else(|| "Time unavailable".into())
 }
 
-type Change = (String, Vec<(&'static str, String)>);
+/// Names and values, as a window lists them.
+type Facts = Vec<(&'static str, String)>;
 
-/// What the user is asked to agree to: each ref with its facts. None if the plan cannot be read.
-fn plan_changes(raw: &str) -> Option<Vec<Change>> {
-    let value: Value = serde_json::from_str(raw).ok()?;
-    let Some(changes) = value["changes"].as_array() else {
-        return Some(Vec::new());
-    };
-    let size = |v: &Value| v.as_u64().filter(|n| *n > 0).map(|n| glib::format_size(n).to_string()).unwrap_or_default();
-    Some(
-        changes
-            .iter()
-            .map(|c| {
-                // libflatpak's operation types.
-                let action = match c["action"].as_u64() {
-                    Some(0 | 2) => "Install",
-                    Some(1) => "Update",
-                    Some(3) => "Remove",
-                    _ => "",
-                };
-                let mut rows = vec![
-                    ("Action", action.to_string()),
-                    ("Source", c["repository"].as_str().unwrap_or("").to_string()),
-                    ("Download", size(&c["download_bytes"])),
-                    ("Installed size", size(&c["installed_bytes"])),
-                ];
-                rows.retain(|(_, value)| !value.is_empty());
-                (c["package"].as_str().unwrap_or("Unknown").to_string(), rows)
-            })
-            .collect(),
-    )
+/// One thing the user is asked to agree to.
+#[derive(Debug, PartialEq)]
+struct Item {
+    name: String,
+    /// Set for what comes with the app that was asked for.
+    also: Option<&'static str>,
+    reference: String,
+    rows: Facts,
 }
-/// The changes, scrolled when there are many, and what approving them needs.
-fn review_list(plan: Option<Vec<Change>>) -> gtk4::Box {
+
+/// The items, the app first, and the totals when there is more than one. None if the plan
+/// cannot be read.
+fn plan_items(raw: &str, asked: &str, action: &str, app: &str, apps: &[App]) -> Option<(Vec<Item>, Facts)> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    // Nothing may be confirmed that was not shown: the format must be the known one, with
+    // every change readable.
+    if value["schema_version"].as_u64() != Some(1) {
+        return None;
+    }
+    let changes = value["changes"].as_array().filter(|changes| !changes.is_empty())?;
+    let readable = |c: &Value| c["package"].as_str().is_some_and(|p| !p.is_empty()) && matches!(c["action"].as_u64(), Some(0..=3));
+    if !changes.iter().all(readable) {
+        return None;
+    }
+    let size = |n: u64| if n > 0 { glib::format_size(n).to_string() } else { String::new() };
+    let mut totals = (0u64, 0u64);
+    let mut items: Vec<Item> = changes
+        .iter()
+        .map(|c| {
+            let reference = c["package"].as_str().unwrap_or("Unknown").to_string();
+            // libflatpak's operation types.
+            let (verb, also) = match c["action"].as_u64() {
+                Some(0 | 2) => ("Install", "Also installed"),
+                Some(1) => ("Update", "Also updated"),
+                Some(3) => ("Remove", "Also removed"),
+                _ => ("Unknown", "Also changed"),
+            };
+            let main = reference == asked;
+            let (download, installed) = (c["download_bytes"].as_u64().unwrap_or(0), c["installed_bytes"].as_u64().unwrap_or(0));
+            totals = (totals.0.saturating_add(download), totals.1.saturating_add(installed));
+            let mut rows = vec![
+                // The heading already says what happens to the app, unless the plan differs.
+                ("Action", if main && !verb.eq_ignore_ascii_case(action) { verb.to_string() } else { String::new() }),
+                ("Source", c["repository"].as_str().unwrap_or("").to_string()),
+                ("Download", size(download)),
+                ("Installed size", size(installed)),
+            ];
+            rows.retain(|(_, value)| !value.is_empty());
+            Item {
+                name: if main { app.to_string() } else { display_name(&reference, "", apps) },
+                also: (!main).then_some(also),
+                reference,
+                rows,
+            }
+        })
+        .collect();
+    items.sort_by_key(|item| item.also.is_some());
+    let mut sums = vec![("Total download", size(totals.0)), ("Total installed size", size(totals.1))];
+    sums.retain(|(_, value)| items.len() > 1 && !value.is_empty());
+    Some((items, sums))
+}
+
+/// The app's icon, the items, scrolled when there are many, and what approving them needs.
+/// Where the plan's changes come from, in one line.
+fn source_line(items: &[Item]) -> String {
+    let mut sources: Vec<String> = items
+        .iter()
+        .flat_map(|item| item.rows.iter().filter(|row| row.0 == "Source").map(|row| clean(&row.1)))
+        .collect();
+    sources.sort();
+    sources.dedup();
+    match sources.as_slice() {
+        [] => "The plan does not name a source".into(),
+        [one] if one == "flathub" => "Apps from Flathub, a third-party app repository".into(),
+        [one] => format!("Apps from the app repository {one}"),
+        _ => "Apps from more than one app repository".into(),
+    }
+}
+fn review_list(icon: gtk4::Box, (items, totals): (Vec<Item>, Facts)) -> gtk4::Box {
     let list = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let line = |text: &str| {
+    let mut sums = None;
+    let line = |text: &str, class: &[&str]| {
         let label = gtk4::Label::new(Some(text));
         label.set_wrap(true);
         label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         label.set_max_width_chars(46);
         label.set_justify(gtk4::Justification::Center);
+        for class in class {
+            label.add_css_class(class);
+        }
         label
     };
-    match plan {
-        None => list.append(&line("Unsupported plan format")),
-        Some(changes) if changes.is_empty() => list.append(&line("No package changes")),
-        Some(changes) => {
-            for (package, rows) in changes {
-                let change = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                let name = line(&package);
-                name.add_css_class("heading");
-                change.append(&name);
-                change.append(&fact_grid(&rows));
-                list.append(&change);
-            }
+    for item in items {
+        let block = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        block.append(&line(&item.name, &["heading"]));
+        if let Some(also) = item.also {
+            block.append(&line(also, &[]));
         }
+        block.append(&line(&item.reference, &["caption", "dim-label"]));
+        let facts = fact_grid(&item.rows);
+        facts.set_margin_top(4);
+        block.append(&facts);
+        list.append(&block);
     }
-    let scroll = gtk4::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk4::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(320)
-        .child(&list)
-        .build();
+    if !totals.is_empty() {
+        sums = Some(totals);
+    }
     let review = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    review.append(&scroll);
-    review.append(&line("Administrator approval is required. This review expires in five minutes."));
+    icon.set_halign(gtk4::Align::Center);
+    review.append(&icon);
+    review.append(&scrolled(&list, 320));
+    if let Some(totals) = sums {
+        review.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        review.append(&fact_grid(&totals));
+    }
+    review.append(&line("An administrator's password is needed. This page is valid for five minutes.", &[]));
     review
 }
 fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::Label) {
@@ -300,12 +353,30 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
         let value=match result {Ok(value)=>value,Err(e)=>{status.set_text(&format!("Could not prepare the change: {}",reason("PlanTransaction",&e)));return}};
         let plan=value.get::<((String,u64,String,String),)>().map(|v|v.0);
         let Some((id,_,_,details))=plan else {status.set_text("Archon returned an unsupported plan format");return};
+        let apps=known_apps();
+        let name=display_name(&package.0,&package.1,&apps);
+        let verb=match action.as_str() {"remove"=>"Remove","update"=>"Update",_=>"Install"};
+        let Some(read)=plan_items(&details,&package.0,&action,&name,&apps) else {
+            let dialog=adw::MessageDialog::builder().transient_for(&parent).modal(true)
+                .heading(&name)
+                .body("This plan could not be read. Nothing was changed.").build();
+            dialog.add_responses(&[("close","Close")]);
+            dialog.set_close_response("close");
+            status.set_text("The plan could not be read. Nothing was changed.");
+            dialog.connect_response(None,move |dialog,_| {
+                dialog.close();
+                let id=id.clone();
+                glib::MainContext::default().spawn_local(async move { let _=call("CancelTransaction",Some(&(id,).to_variant()),false).await; });
+            });
+            dialog.present();
+            return
+        };
         let dialog=adw::MessageDialog::builder().transient_for(&parent).modal(true)
-            .heading(format!("Review {action}"))
-            .body("Apps from Flathub, a third-party app repository").build();
-        dialog.set_extra_child(Some(&review_list(plan_changes(&details))));
-        dialog.add_responses(&[("cancel","Cancel"),("commit","Authorize and apply")]);
-        dialog.set_response_appearance("commit",adw::ResponseAppearance::Suggested);
+            .heading(format!("{verb} {name}?"))
+            .body(source_line(&read.0)).build();
+        dialog.set_extra_child(Some(&review_list(icon_slot(&package.0,&name),read)));
+        dialog.add_responses(&[("cancel","Cancel"),("commit",verb)]);
+        dialog.set_response_appearance("commit",if action=="remove" {adw::ResponseAppearance::Destructive} else {adw::ResponseAppearance::Suggested});
         dialog.set_default_response(Some("cancel"));dialog.set_close_response("cancel");
         status.set_text("Review the transaction before authorizing");
         dialog.connect_response(None,move |dialog,response| {
@@ -1137,6 +1208,26 @@ mod card_tests {
     use super::*;
 
     #[test]
+    fn a_plan_that_cannot_be_read_offers_nothing_to_confirm() {
+        let change = r#"{"action":0,"package":"app/org.example.A/x86_64/stable","repository":"other"}"#;
+        let read = |raw: &str| plan_items(raw, "app/org.example.A/x86_64/stable", "install", "Example", &[]);
+        for raw in [
+            "not json".to_string(),
+            format!(r#"{{"changes":[{change}]}}"#),
+            format!(r#"{{"schema_version":2,"changes":[{change}]}}"#),
+            r#"{"schema_version":1}"#.into(),
+            r#"{"schema_version":1,"changes":"all"}"#.into(),
+            r#"{"schema_version":1,"changes":[]}"#.into(),
+            r#"{"schema_version":1,"changes":[{"action":9,"package":"app/org.example.A/x86_64/stable"}]}"#.into(),
+            format!(r#"{{"schema_version":1,"changes":[{change},{{"action":0}}]}}"#),
+        ] {
+            assert!(read(&raw).is_none(), "{raw}");
+        }
+        let (items, _) = read(&format!(r#"{{"schema_version":1,"changes":[{change}]}}"#)).unwrap();
+        assert_eq!(source_line(&items), "Apps from the app repository other");
+    }
+
+    #[test]
     fn a_name_is_one_plain_line() {
         let shown = display_name("app/org.example.A/x86_64/stable", "Calm\nInstall\r\tOther\u{2028}\u{202e}gpj.exe\u{2066}\u{200f}\u{7}", &[]);
         assert_eq!(shown, "Calm Install Other gpj.exe");
@@ -1173,15 +1264,20 @@ mod card_tests {
     }
 
     #[test]
-    fn a_review_keeps_every_change_and_shows_sizes_in_megabytes() {
-        let raw = r#"{"changes":[
+    fn a_review_keeps_every_ref_and_puts_the_app_first() {
+        let raw = r#"{"schema_version":1,"changes":[
             {"action":0,"package":"runtime/org.kde.Platform/x86_64/6.9","repository":"flathub","download_bytes":45000000,"installed_bytes":102000000},
-            {"action":3,"package":"app/org.example.A/x86_64/stable","repository":"","download_bytes":0,"installed_bytes":null}]}"#;
-        let changes = plan_changes(raw).unwrap();
-        assert_eq!(changes[0].0, "runtime/org.kde.Platform/x86_64/6.9");
-        assert_eq!(changes[0].1, [("Action", "Install".to_string()), ("Source", "flathub".into()), ("Download", "45.0\u{a0}MB".into()), ("Installed size", "102.0\u{a0}MB".into())]);
-        assert_eq!(changes[1], ("app/org.example.A/x86_64/stable".to_string(), vec![("Action", "Remove".to_string())]));
-        assert_eq!(plan_changes("not json"), None);
+            {"action":0,"package":"app/org.example.A/x86_64/stable","repository":"flathub","download_bytes":5000000,"installed_bytes":8000000}]}"#;
+        let (items, totals) = plan_items(raw, "app/org.example.A/x86_64/stable", "install", "Example", &[]).unwrap();
+        assert_eq!((items[0].name.as_str(), items[0].also), ("Example", None));
+        assert_eq!((items[1].name.as_str(), items[1].also), ("KDE Platform 6.9", Some("Also installed")));
+        assert_eq!(items[1].reference, "runtime/org.kde.Platform/x86_64/6.9");
+        assert_eq!(items[1].rows, [("Source", "flathub".to_string()), ("Download", "45.0\u{a0}MB".into()), ("Installed size", "102.0\u{a0}MB".into())]);
+        assert_eq!(totals, [("Total download", "50.0\u{a0}MB".to_string()), ("Total installed size", "110.0\u{a0}MB".into())]);
+        let one = r#"{"schema_version":1,"changes":[{"action":3,"package":"app/org.example.A/x86_64/stable","repository":"","download_bytes":0,"installed_bytes":null}]}"#;
+        let (items, totals) = plan_items(one, "app/org.example.A/x86_64/stable", "remove", "Example", &[]).unwrap();
+        assert!(items[0].rows.is_empty() && totals.is_empty());
+        assert_eq!(plan_items("not json", "", "install", "", &[]), None);
     }
 
     #[test]
