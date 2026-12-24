@@ -7,6 +7,162 @@ thread_local! { static ACTIVE: std::cell::RefCell<Option<String>> = const { std:
 const BUS: &str = "org.nizho.Archon1";
 const PATH: &str = "/org/nizho/Archon1";
 const IFACE: &str = "org.nizho.Archon1.Manager";
+/// The cancel button of the page on screen; it is shown only while a change is running.
+type Cancel = glib::WeakRef<gtk4::Button>;
+thread_local! { static CANCEL: std::cell::RefCell<Option<Cancel>> = const { std::cell::RefCell::new(None) }; }
+/// The footer of the page on screen. One listener per program writes into it.
+type Footer = (glib::WeakRef<gtk4::Label>, glib::WeakRef<gtk4::Button>);
+thread_local! { static FOOTER: std::cell::RefCell<Option<Footer>> = const { std::cell::RefCell::new(None) }; }
+thread_local! { static WATCHING: Cell<bool> = const { Cell::new(false) }; }
+// The service went away during a change and nobody has pressed "Try again" yet.
+thread_local! { static LOST: Cell<bool> = const { Cell::new(false) }; }
+const UNKNOWN: &str = "The system package service stopped during a change. The result is not known.";
+
+fn footer() -> Option<(gtk4::Label, gtk4::Button)> {
+    FOOTER.with(|f| {
+        let f = f.borrow();
+        let (progress, again) = f.as_ref()?;
+        Some((progress.upgrade()?, again.upgrade()?))
+    })
+}
+
+fn service_gone() {
+    if ACTIVE.with(|active| active.borrow().is_none()) {
+        return;
+    }
+    set_active(None);
+    LOST.set(true);
+    if let Some((progress, again)) = footer() {
+        progress.set_text(UNKNOWN);
+        again.set_visible(true);
+    }
+}
+
+/// Listen for progress, the end of a change and the service going away, once for the program.
+fn watch() {
+    if WATCHING.replace(true) {
+        return;
+    }
+    glib::MainContext::default().spawn_local(async {
+        let Ok(bus) = gio::bus_get_future(
+            if cfg!(debug_assertions) && std::env::var_os("NIZHO_ARCHON_TEST_SESSION").is_some() {
+                gio::BusType::Session
+            } else {
+                gio::BusType::System
+            },
+        )
+        .await
+        else {
+            WATCHING.set(false);
+            return;
+        };
+        bus.signal_subscribe(
+            Some(BUS),
+            Some(IFACE),
+            None,
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            |_, _, _, _, name, value| {
+                // The end of a change counts even when its page has been left.
+                if matches!(name, "TransactionCompleted" | "TransactionFailed") {
+                    let id = (value.n_children() > 0).then(|| value.child_value(0).get::<String>()).flatten();
+                    if id.is_none() || ACTIVE.with(|active| *active.borrow() == id) {
+                        set_active(None);
+                    }
+                }
+                let Some((progress, _)) = footer() else {
+                    return;
+                };
+                match name {
+                    "TransactionProgress" => {
+                        if let Some((_, percent, detail)) = value.get::<(String, u32, String)>() {
+                            progress.set_text(&format!("{percent}% · {detail}"))
+                        }
+                    }
+                    "TransactionCompleted" => progress.set_text(
+                        "Transaction completed. Refresh Installed or Updates to view the result.",
+                    ),
+                    "TransactionFailed" => {
+                        if let Some((_, detail)) = value.get::<(String, String)>() {
+                            progress.set_text(&format!("Transaction failed: {detail}"))
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        );
+        gio::bus_watch_name_on_connection(
+            &bus,
+            BUS,
+            gio::BusNameWatcherFlags::NONE,
+            |_, _, _| {},
+            |_, _| service_gone(),
+        );
+    });
+}
+
+fn set_active(id: Option<String>) {
+    let running = id.is_some();
+    ACTIVE.with(|active| *active.borrow_mut() = id);
+    if running {
+        LOST.set(false);
+        if let Some((_, again)) = footer() {
+            again.set_visible(false);
+        }
+    }
+    if let Some(button) = CANCEL.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade())) {
+        button.set_visible(running);
+    }
+}
+
+/// What to say when a call fails. The technical text goes to the log only.
+pub fn problem(method: &str, error: &glib::Error) -> &'static str {
+    use gio::DBusError as E;
+    eprintln!("nizho-capsule: {method}: {error}");
+    match error.kind::<E>() {
+        Some(E::ServiceUnknown | E::NameHasNoOwner | E::SpawnServiceNotFound) => {
+            "The system package service is not running."
+        }
+        Some(E::NoReply | E::Timeout | E::TimedOut | E::Disconnected | E::NoServer) => {
+            "The system package service is not answering."
+        }
+        _ if gio::DBusError::is_remote_error(error) => {
+            "The system package service could not do that."
+        }
+        _ => "The system package service is not answering.",
+    }
+}
+
+/// A short message in the middle of the space where a list would be.
+struct Notice {
+    area: gtk4::Box,
+    message: gtk4::Label,
+    retry: gtk4::Button,
+}
+
+impl Notice {
+    fn new() -> Self {
+        let area = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        area.set_vexpand(true);
+        area.set_valign(gtk4::Align::Center);
+        let message = gtk4::Label::new(None);
+        message.set_wrap(true);
+        message.set_justify(gtk4::Justification::Center);
+        let retry = gtk4::Button::with_label("Try again");
+        retry.set_halign(gtk4::Align::Center);
+        area.append(&message);
+        area.append(&retry);
+        Notice { area, message, retry }
+    }
+
+    fn show(&self, message: &str, retry: bool) {
+        self.message.set_text(message);
+        self.retry.set_visible(retry);
+        self.area.set_visible(true);
+    }
+}
+
 type Package = (
     String,
     String,
@@ -117,7 +273,7 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
                 if !commit {let _=call("CancelTransaction",Some(&(id,).to_variant()),false).await;status.set_text("Plan cancelled");return}
                 match call("CommitTransaction",Some(&(id,).to_variant()),true).await {
                     Ok(value)=>{
-                        if let Some((id,))=value.get::<(String,)>() { ACTIVE.with(|active| *active.borrow_mut()=Some(id)); }
+                        if let Some((id,))=value.get::<(String,)>() { set_active(Some(id)); }
                         status.set_text("App change started. Progress and results appear below.");
                     },
                     Err(e)=>status.set_text(&format!("Transaction was not started: {e}")),
@@ -142,10 +298,12 @@ fn details(parent: gtk4::Window, package: Package, status: gtk4::Label) {
 }
 fn list_page(kind: &'static str) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let system = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     if kind == "updates" {
-        page.append(&text("System image deployment"));
-        page.append(&super::archon::page());
-        page.append(&text("Application updates · Flatpak"));
+        system.append(&text("System image deployment"));
+        system.append(&super::archon::page());
+        system.append(&text("Application updates · Flatpak"));
+        page.append(&system);
     }
     let controls = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     let filters = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -181,6 +339,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
     let status = text("Ready");
     page.append(&status);
     let spinner = gtk4::Spinner::new();
+    spinner.set_visible(false);
     page.append(&spinner);
     let list = gtk4::ListBox::new();
     list.add_css_class("boxed-list");
@@ -190,7 +349,10 @@ fn list_page(kind: &'static str) -> gtk4::Box {
         .hscrollbar_policy(gtk4::PolicyType::Never)
         .child(&list)
         .build();
+    scroll.set_visible(false);
     page.append(&scroll);
+    let notice = Rc::new(Notice::new());
+    page.append(&notice.area);
     let offset = Rc::new(Cell::new(0u32));
     let generation = Rc::new(Cell::new(0u64));
     let update: Rc<dyn Fn()> = Rc::new({
@@ -202,6 +364,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
         let page = page.clone();
         let offset = offset.clone();
         let generation = generation.clone();
+        let (scroll, notice, controls, system) = (scroll.clone(), notice.clone(), controls.clone(), system.clone());
         move || {
             generation.set(generation.get() + 1);
             let current = generation.get();
@@ -222,8 +385,14 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     .map(|s| s.string().to_string())
                     .unwrap_or_default()
             };
+            let (scroll, notice, controls, system) = (scroll.clone(), notice.clone(), controls.clone(), system.clone());
+            spinner.set_visible(true);
             spinner.start();
             status.set_text("Loading from Archon…");
+            status.set_visible(scroll.is_visible());
+            if !scroll.is_visible() {
+                notice.show("Loading from Archon…", false);
+            }
             glib::MainContext::default().spawn_local(async move {
                 let method = match kind {
                     "installed" => "GetInstalledPackages",
@@ -245,18 +414,27 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     return;
                 }
                 spinner.stop();
+                spinner.set_visible(false);
+                // Without a list, the message takes its place.
+                let nothing = |message: &str, failed: bool| {
+                    scroll.set_visible(false);
+                    status.set_visible(false);
+                    controls.set_visible(!failed);
+                    system.set_visible(!failed);
+                    notice.show(message, failed);
+                };
                 while let Some(child) = list.first_child() {
                     list.remove(&child)
                 }
                 let rows = match result {
                     Ok(value) => value.get::<(Vec<Package>,)>().map(|v| v.0),
                     Err(e) => {
-                        status.set_text(&format!("Archon unavailable: {e}. Refresh to retry."));
+                        nothing(problem(method, &e), true);
                         return;
                     }
                 };
                 let Some(rows) = rows else {
-                    status.set_text("Unsupported catalogue format");
+                    nothing("Archon returned an unsupported catalogue format.", true);
                     return;
                 };
                 let rows: Vec<_> = rows
@@ -267,9 +445,16 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                             || p.0.to_lowercase().contains(&query.to_lowercase())
                     })
                     .collect();
-                status.set_text(if rows.is_empty() {
-                    "No matching applications"
-                } else if kind == "updates" {
+                if rows.is_empty() {
+                    nothing("No matching applications", false);
+                    return;
+                }
+                controls.set_visible(true);
+                system.set_visible(true);
+                notice.area.set_visible(false);
+                scroll.set_visible(true);
+                status.set_visible(true);
+                status.set_text(if kind == "updates" {
                     "Application updates · System deployment status is shown below"
                 } else {
                     "Apps from Flathub, a third-party repository · Signature verification required"
@@ -321,6 +506,10 @@ fn list_page(kind: &'static str) -> gtk4::Box {
         let update = update.clone();
         move |_| update()
     });
+    notice.retry.connect_clicked({
+        let update = update.clone();
+        move |_| update()
+    });
     search.connect_search_changed({
         let update = update.clone();
         let offset = offset.clone();
@@ -344,8 +533,20 @@ fn list_page(kind: &'static str) -> gtk4::Box {
             update()
         }
     });
+    add_reload(&page, {
+        let update = update.clone();
+        move || update()
+    });
     page.connect_map(move |_| update());
     page
+}
+/// Lets the footer's "Try again" reload the page on screen.
+fn add_reload(page: &gtk4::Box, reload: impl Fn() + 'static) {
+    let action = gio::SimpleAction::new("reload", None);
+    action.connect_activate(move |_, _| reload());
+    let group = gio::SimpleActionGroup::new();
+    group.add_action(&action);
+    page.insert_action_group("list", Some(&group));
 }
 fn information_page(history: bool) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -357,18 +558,28 @@ fn information_page(history: bool) -> gtk4::Box {
         .build();
     page.append(&refresh);
     page.append(&scroll);
+    let notice = Rc::new(Notice::new());
+    page.append(&notice.area);
+    refresh.set_visible(false);
+    scroll.set_visible(false);
     let update = Rc::new({
         let label = label.clone();
+        let (refresh, scroll, notice) = (refresh.clone(), scroll.clone(), notice.clone());
         move || {
             let label = label.clone();
+            let (refresh, scroll, notice) = (refresh.clone(), scroll.clone(), notice.clone());
+            if !scroll.is_visible() {
+                notice.show("Loading from Archon…", false);
+            }
             glib::MainContext::default().spawn_local(async move {
                 let args = (0u32, 100u32).to_variant();
+                let method = if history {
+                    "GetTransactionHistory"
+                } else {
+                    "GetRepositories"
+                };
                 match call(
-                    if history {
-                        "GetTransactionHistory"
-                    } else {
-                        "GetRepositories"
-                    },
+                    method,
                     if history { Some(&args) } else { None },
                     false,
                 )
@@ -417,20 +628,32 @@ fn information_page(history: bool) -> gtk4::Box {
                                 })
                                 .unwrap_or_else(|| "Unsupported repository format".into())
                         };
-                        label.set_text(if display.is_empty() {
-                            "No records"
-                        } else {
-                            &display
-                        });
+                        label.set_text(&display);
+                        refresh.set_visible(true);
+                        scroll.set_visible(!display.is_empty());
+                        notice.area.set_visible(false);
+                        if display.is_empty() {
+                            notice.show("No records", false);
+                        }
                     }
                     Err(e) => {
-                        label.set_text(&format!("Archon unavailable: {e}. Refresh to retry."))
+                        refresh.set_visible(false);
+                        scroll.set_visible(false);
+                        notice.show(problem(method, &e), true);
                     }
                 }
             });
         }
     });
+    add_reload(&page, {
+        let update = update.clone();
+        move || update()
+    });
     refresh.connect_clicked({
+        let update = update.clone();
+        move |_| update()
+    });
+    notice.retry.connect_clicked({
         let update = update.clone();
         move |_| update()
     });
@@ -439,10 +662,8 @@ fn information_page(history: bool) -> gtk4::Box {
 }
 pub fn page() -> gtk4::Box {
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    outer.set_margin_start(16);
-    outer.set_margin_end(16);
     outer.set_margin_top(16);
-    outer.set_margin_bottom(16);
+    outer.set_vexpand(true);
     let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     let stack = gtk4::Stack::new();
     stack.set_hexpand(true);
@@ -465,12 +686,18 @@ pub fn page() -> gtk4::Box {
 
     stack.add_titled(&settings, Some("settings"), "Settings");
     outer.append(&content);
-    let progress = text("No active transaction");
+    let running = ACTIVE.with(|active| active.borrow().is_some());
+    let progress = text(if running { "An app change is running." } else { "" });
+    progress.set_visible(running);
+    progress.connect_label_notify(|l| l.set_visible(!l.text().is_empty()));
     let cancel = gtk4::Button::with_label("Cancel active transaction");
     let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     progress.set_hexpand(true);
     footer.append(&progress);
     footer.append(&cancel);
+    cancel.set_halign(gtk4::Align::End);
+    cancel.set_visible(running);
+    CANCEL.with(|c| *c.borrow_mut() = Some(cancel.downgrade()));
     outer.append(&footer);
     cancel.connect_clicked({
         let progress = progress.clone();
@@ -490,57 +717,49 @@ pub fn page() -> gtk4::Box {
             });
         }
     });
-    let weak = progress.downgrade();
-    glib::MainContext::default().spawn_local(async move {
-        let Ok(bus) = gio::bus_get_future(
-            if cfg!(debug_assertions) && std::env::var_os("NIZHO_ARCHON_TEST_SESSION").is_some() {
-                gio::BusType::Session
-            } else {
-                gio::BusType::System
-            },
-        )
-        .await
-        else {
-            return;
-        };
-        let retained = bus.clone();
-        let subscription = bus.signal_subscribe(
-            Some(BUS),
-            Some(IFACE),
-            None,
-            Some(PATH),
-            None,
-            gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, name, value| {
-                let Some(progress) = weak.upgrade() else {
-                    return;
-                };
-                match name {
-                    "TransactionProgress" => {
-                        if let Some((_, percent, detail)) = value.get::<(String, u32, String)>() {
-                            progress.set_text(&format!("{percent}% · {detail}"))
-                        }
-                    }
-                    "TransactionCompleted" => progress.set_text(
-                        "Transaction completed. Refresh Installed or Updates to view the result.",
-                    ),
-                    "TransactionFailed" => {
-                        if let Some((_, detail)) = value.get::<(String, String)>() {
-                            progress.set_text(&format!("Transaction failed: {detail}"))
-                        }
-                    }
-                    _ => {}
-                }
-            },
-        );
-        let subscription = std::cell::RefCell::new(Some(subscription));
-        if let Some(progress) = progress.parent() {
-            progress.connect_unrealize(move |_| {
-                if let Some(id) = subscription.borrow_mut().take() {
-                    retained.signal_unsubscribe(id)
-                }
-            });
+    let again = gtk4::Button::with_label("Try again");
+    again.set_valign(gtk4::Align::Center);
+    let lost = LOST.get() && !running;
+    again.set_visible(lost);
+    if lost {
+        progress.set_text(UNKNOWN);
+    }
+    footer.append(&again);
+    FOOTER.with(|f| *f.borrow_mut() = Some((progress.downgrade(), again.downgrade())));
+    again.connect_clicked({
+        let (progress, stack) = (progress.clone(), stack.clone());
+        move |again| {
+            LOST.set(false);
+            again.set_visible(false);
+            progress.set_text("");
+            if let Some(page) = stack.visible_child() {
+                // The Settings page has nothing to reload.
+                let _ = page.activate_action("list.reload", None);
+            }
         }
     });
+    watch();
     outer
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+    #[test]
+    fn only_a_missing_service_is_said_not_to_run() {
+        let from_bus = |name: &str| -> glib::Error { gio::DBusError::new_for_dbus_error(name, "test") };
+        for missing in ["ServiceUnknown", "NameHasNoOwner"] {
+            let error = from_bus(&format!("org.freedesktop.DBus.Error.{missing}"));
+            assert_eq!(problem("m", &error), "The system package service is not running.");
+        }
+        let slow = [
+            glib::Error::new(gio::IOErrorEnum::TimedOut, "Timeout was reached"),
+            from_bus("org.freedesktop.DBus.Error.NoReply"),
+        ];
+        for error in slow {
+            assert_eq!(problem("m", &error), "The system package service is not answering.");
+        }
+        let refused = from_bus("org.freedesktop.DBus.Error.AccessDenied");
+        assert_eq!(problem("m", &refused), "The system package service could not do that.");
+    }
 }

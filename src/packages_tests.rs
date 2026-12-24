@@ -59,6 +59,37 @@ fn capture(name: &str) {
 }
 
 #[test]
+#[ignore = "requires Xvfb, a private session bus and a stand-in service that never ends a change"]
+fn a_service_that_stops_mid_change_leaves_no_running_state() {
+    assert_eq!(std::env::var("NIZHO_ARCHON_TEST_SESSION").as_deref(), Ok("1"));
+    adw::init().expect("GTK display required");
+    let page = super::packages::page();
+    let window = adw::Window::builder().default_width(900).default_height(700).content(&page).build();
+    window.present();
+    let root: gtk4::Widget = page.clone().upcast();
+    let shown = |label: &str| {
+        descendants(&root).into_iter().any(|w| {
+            w.is_mapped() && w.downcast_ref::<gtk4::Button>().and_then(|b| b.label()).as_deref() == Some(label)
+        })
+    };
+    wait(|| shown("Details"));
+    button(&root, "Details").emit_clicked();
+    wait(|| dialog("Stand-in").is_some());
+    dialog("Stand-in").unwrap().response("action");
+    wait(|| dialog("Review install").is_some());
+    dialog("Review install").unwrap().response("commit");
+    wait(|| shown("Cancel"));
+    let pid = std::env::var("NIZHO_UI_SERVICE_PID").expect("stand-in PID");
+    assert!(std::process::Command::new("/usr/bin/kill").args(["-TERM", &pid]).status().unwrap().success());
+    wait(|| contains(&root, "The result is not known."));
+    assert!(!shown("Cancel"));
+    button(&root, "Try again").emit_clicked();
+    wait(|| contains(&root, "is not running."));
+    assert!(!contains(&root, "The result is not known."));
+    window.close();
+}
+
+#[test]
 #[ignore = "requires Xvfb and the real signed disposable repository/service fixture"]
 fn actual_service_search_categories_details_confirmation_and_recovery() {
     assert_eq!(
@@ -133,6 +164,6 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
         .unwrap()
         .success());
     stack.set_visible_child_name("installed");
-    wait(|| contains(&root, "Archon unavailable"));
+    wait(|| contains(&root, "not running"));
     window.close();
 }

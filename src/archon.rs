@@ -3,9 +3,7 @@ use gtk4::{gio, glib, prelude::*};
 
 pub fn page() -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    page.set_margin_top(24);
-    page.set_margin_start(24);
-    page.set_margin_end(24);
+    page.set_margin_top(12);
     let label = gtk4::Label::new(Some("Loading OS image status…"));
     label.set_wrap(true);
     label.set_selectable(true);
@@ -27,7 +25,7 @@ pub fn page() -> gtk4::Box {
                         "Installed system: {version}\n{image}\nDeployment: {state} {staged_version}\n{staged_image}\nRestart required: {reboot} · Rollback available: {rollback}\nRollback queued: {queued} · System image is read-only: {read_only}")),
                     None => label.set_text("Archon returned an unsupported status format."),
                 },
-                Err(error) => label.set_text(&format!("Archon system status unavailable: {error}")),
+                Err(error) => label.set_text(crate::packages::problem("GetSystemStatus", &error)),
             }
         });
     };
