@@ -296,6 +296,41 @@ fn details(parent: gtk4::Window, package: Package, status: gtk4::Label) {
         dialog.present();
     });
 }
+/// One package as a card like Explore's. The caller puts the button under the text.
+fn package_card(package: &Package) -> (gtk4::Box, gtk4::Box) {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+    let icon = gtk4::Image::from_icon_name("applib-package-symbolic");
+    icon.set_pixel_size(52);
+    icon.set_valign(gtk4::Align::Start);
+    row.append(&icon);
+    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+    col.set_hexpand(true);
+    let name = crate::label(&package.1, &["al-name"]);
+    name.set_max_width_chars(32);
+    name.set_wrap(false);
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    col.append(&name);
+    let installed = if package.6 { "Installed" } else { "Available" };
+    let facts = crate::label(&format!("{installed} · {} · {}", version_label(&package.3), package.4), &["al-dev", "dim-label"]);
+    facts.set_max_width_chars(22);
+    col.append(&facts);
+    let summary = if package.2.is_empty() { "No summary provided" } else { &package.2 };
+    let summary = crate::label(summary, &["al-sum"]);
+    summary.set_max_width_chars(22);
+    summary.set_width_chars(16);
+    summary.set_margin_top(5);
+    summary.set_lines(2);
+    summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    col.append(&summary);
+    row.append(&col);
+    row.set_vexpand(true);
+    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    for class in ["card", "al-card", "al-still"] {
+        card.add_css_class(class);
+    }
+    card.append(&row);
+    (card, col)
+}
 fn list_page(kind: &'static str) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let system = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -341,9 +376,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
     let spinner = gtk4::Spinner::new();
     spinner.set_visible(false);
     page.append(&spinner);
-    let list = gtk4::ListBox::new();
-    list.add_css_class("boxed-list");
-    list.set_selection_mode(gtk4::SelectionMode::None);
+    let list = crate::grid::card_grid(0, None);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -460,32 +493,18 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     "Apps from Flathub, a third-party repository · Signature verification required"
                 });
                 for package in rows {
-                    let row = adw::ActionRow::builder()
-                        .title(&package.1)
-                        .subtitle(format!(
-                            "{}\n{} · {} · {}",
-                            if package.2.is_empty() {
-                                "No summary provided"
-                            } else {
-                                &package.2
-                            },
-                            version_label(&package.3),
-                            package.4,
-                            if package.6 { "Installed" } else { "Available" }
-                        ))
-                        .build();
-                    row.set_use_markup(false);
-                    row.set_subtitle_lines(2);
-                    row.add_prefix(&gtk4::Image::from_icon_name(
-                        "application-x-executable-symbolic",
-                    ));
+                    let (card, col) = package_card(&package);
                     let action = gtk4::Button::with_label(if kind == "updates" {
                         "Update…"
                     } else {
                         "Details"
                     });
-                    action.set_valign(gtk4::Align::Center);
-                    row.add_suffix(&action);
+                    action.set_halign(gtk4::Align::Start);
+                    action.set_margin_top(8);
+                    // At the foot of the card, so a row's buttons line up.
+                    action.set_vexpand(true);
+                    action.set_valign(gtk4::Align::End);
+                    col.append(&action);
                     let status = status.clone();
                     let page = page.clone();
                     action.connect_clicked(move |_| {
@@ -497,7 +516,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                             }
                         }
                     });
-                    list.append(&row);
+                    list.append(&card);
                 }
             });
         }
@@ -690,12 +709,12 @@ pub fn page() -> gtk4::Box {
     let progress = text(if running { "An app change is running." } else { "" });
     progress.set_visible(running);
     progress.connect_label_notify(|l| l.set_visible(!l.text().is_empty()));
-    let cancel = gtk4::Button::with_label("Cancel active transaction");
+    let cancel = gtk4::Button::with_label("Cancel");
     let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-    progress.set_hexpand(true);
+    // Cancel sits right after what it would cancel.
     footer.append(&progress);
     footer.append(&cancel);
-    cancel.set_halign(gtk4::Align::End);
+    cancel.set_valign(gtk4::Align::Center);
     cancel.set_visible(running);
     CANCEL.with(|c| *c.borrow_mut() = Some(cancel.downgrade()));
     outer.append(&footer);
