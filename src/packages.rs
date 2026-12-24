@@ -86,7 +86,7 @@ fn watch() {
                     ),
                     "TransactionFailed" => {
                         if let Some((_, detail)) = value.get::<(String, String)>() {
-                            progress.set_text(&format!("Transaction failed: {detail}"))
+                            progress.set_text(&format!("The change failed: {}", plain_detail(&detail)))
                         }
                     }
                     _ => {}
@@ -297,7 +297,7 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
     glib::MainContext::default().spawn_local(async move {
         status.set_text("Checking the app and required components…");
         let result=call("PlanTransaction",Some(&(action.clone(),package.0.clone(),package.4.clone()).to_variant()),false).await;
-        let value=match result {Ok(value)=>value,Err(e)=>{status.set_text(&format!("Could not plan transaction: {e}"));return}};
+        let value=match result {Ok(value)=>value,Err(e)=>{status.set_text(&format!("Could not prepare the change: {}",reason("PlanTransaction",&e)));return}};
         let plan=value.get::<((String,u64,String,String),)>().map(|v|v.0);
         let Some((id,_,_,details))=plan else {status.set_text("Archon returned an unsupported plan format");return};
         let dialog=adw::MessageDialog::builder().transient_for(&parent).modal(true)
@@ -319,7 +319,7 @@ fn plan(parent: gtk4::Window, action: String, package: Package, status: gtk4::La
                         if let Some((id,))=value.get::<(String,)>() { set_active(Some(id)); }
                         status.set_text("App change started. Progress and results appear below.");
                     },
-                    Err(e)=>status.set_text(&format!("Transaction was not started: {e}")),
+                    Err(e)=>status.set_text(&format!("The change was not started: {}",reason("CommitTransaction",&e))),
                 }
             });
         });dialog.present();
@@ -345,23 +345,46 @@ fn fact_grid(rows: &[(&str, String)]) -> gtk4::Grid {
     }
     grid
 }
-fn details(parent: gtk4::Window, package: Package, status: gtk4::Label) {
+/// The catalogue's description arrives with the XML file's indentation.
+fn plain_description(text: &str) -> String {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+fn scrolled(child: &gtk4::Box, most: i32) -> gtk4::ScrolledWindow {
+    gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(most)
+        .child(child)
+        .build()
+}
+fn details(parent: gtk4::Window, package: Package, status: gtk4::Label, update: bool) {
     glib::MainContext::default().spawn_local(async move {
         let result=call("GetPackageDetails",Some(&(package.0.clone(),package.4.clone()).to_variant()),false).await;
-        let (body,rows)=match result {
+        let apps=known_apps();
+        let (about,rows)=match result {
             Ok(value)=>match value.get::<(String,)>().and_then(|v|serde_json::from_str::<Value>(&v.0).ok()) {
-                Some(v)=>(v["description"].as_str().unwrap_or("").to_string(),detail_rows(&package,&v)),
+                Some(v)=>(plain_description(v["description"].as_str().unwrap_or("")),detail_rows(&package,&v,update,&apps)),
                 None=>("Unsupported details format".into(),Vec::new()),
             },
-            Err(e)=>(format!("Details unavailable: {e}"),Vec::new()),
+            Err(e)=>(format!("Details unavailable: {}",reason("GetPackageDetails",&e)),Vec::new()),
         };
-        let dialog=adw::MessageDialog::builder().transient_for(&parent).heading(&package.1).modal(true).body(body).build();
-        if !rows.is_empty() {
-            dialog.set_extra_child(Some(&fact_grid(&rows)));
+        let dialog=adw::MessageDialog::builder().transient_for(&parent).heading(display_name(&package.0,&package.1,&apps)).modal(true).build();
+        let content=gtk4::Box::new(gtk4::Orientation::Vertical,16);
+        if !about.is_empty() {
+            let about=gtk4::Label::new(Some(&about));
+            about.set_wrap(true);
+            about.set_max_width_chars(46);
+            about.set_justify(gtk4::Justification::Center);
+            content.append(&about);
         }
-        dialog.add_responses(&[("close","Close"),("action",if package.6 {"Remove…"} else {"Install…"})]);
+        if !rows.is_empty() {
+            content.append(&fact_grid(&rows));
+        }
+        dialog.set_extra_child(Some(&scrolled(&content,360)));
+        let action=if update {"update"} else if package.6 {"remove"} else {"install"};
+        dialog.add_responses(&[("close","Close"),("action",if update {"Update…"} else if package.6 {"Remove…"} else {"Install…"})]);
         dialog.set_default_response(Some("close"));dialog.set_close_response("close");
-        dialog.connect_response(Some("action"),move |dialog,_|{dialog.close();plan(parent.clone(),if package.6 {"remove"}else{"install"}.into(),package.clone(),status.clone())});
+        dialog.connect_response(Some("action"),move |dialog,_|{dialog.close();plan(parent.clone(),action.into(),package.clone(),status.clone())});
         dialog.present();
     });
 }
@@ -393,6 +416,131 @@ enum IconSource {
 /// The service names an app by its full Flatpak ref, app/ID/arch/branch; icons go by the ID.
 fn app_id(package: &str) -> &str {
     package.strip_prefix("app/").and_then(|rest| rest.split('/').next()).unwrap_or(package)
+}
+
+/// A plain name for a ref. The service sends the bare ID where it has no name.
+/// Text from a catalogue or the service as one plain line: no line breaks, control or
+/// direction signs, and about 80 characters at most.
+fn clean(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c })
+        .collect();
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(80) {
+        Some((end, _)) => format!("{}…", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+fn display_name(reference: &str, given: &str, apps: &[App]) -> String {
+    let name = clean(&raw_name(reference, given, apps));
+    if name.is_empty() {
+        clean(app_id(reference))
+    } else {
+        name
+    }
+}
+fn raw_name(reference: &str, given: &str, apps: &[App]) -> String {
+    if let Some(runtime) = reference.strip_prefix("runtime/") {
+        return runtime_name(runtime, apps);
+    }
+    let id = app_id(reference);
+    if !given.is_empty() && given != id {
+        return given.into();
+    }
+    crate::find(apps, id).map_or_else(|| id.into(), |a| a.name.clone())
+}
+
+/// "org.kde.Platform/x86_64/6.9" reads as "KDE Platform 6.9".
+fn runtime_name(runtime: &str, apps: &[App]) -> String {
+    let mut parts = runtime.split('/');
+    let id = parts.next().unwrap_or(runtime);
+    let branch = parts.nth(1).unwrap_or("");
+    let platform = match id {
+        "org.kde.Platform" => Some("KDE Platform"),
+        "org.gnome.Platform" => Some("GNOME Platform"),
+        "org.freedesktop.Platform" => Some("Freedesktop Platform"),
+        _ => None,
+    };
+    let name = platform
+        .map(str::to_string)
+        .or_else(|| crate::find(apps, id).map(|a| a.name.clone()))
+        .unwrap_or_else(|| id.to_string());
+    format!("{name} {branch}").trim_end().to_string()
+}
+
+fn known_apps() -> Rc<Vec<App>> {
+    CATALOG.with(|c| c.borrow().clone())
+}
+
+/// The service's failure text without the D-Bus error name in front of it.
+fn plain_detail(detail: &str) -> &str {
+    match detail.split_once(": ") {
+        Some((name, rest)) if name.starts_with("org.freedesktop.") => rest,
+        _ => detail,
+    }
+}
+
+/// Why a call failed, in words.
+fn reason(method: &str, error: &glib::Error) -> String {
+    let said = problem(method, error);
+    if said != "The system package service could not do that." {
+        return said.into();
+    }
+    let mut error = error.clone();
+    gio::DBusError::strip_remote_error(&mut error);
+    error.message().to_string()
+}
+
+/// One past change: the app, what was asked and how it ended.
+fn history_entry(row: &(String, String, String, String, u64, String), apps: &[App]) -> String {
+    let (_, state, reference, operation, created, detail) = row;
+    let operation = match operation.as_str() {
+        "install" => "Install",
+        "remove" => "Remove",
+        "update" => "Update",
+        other => other,
+    };
+    let state_words = match state.as_str() {
+        "planned" => "Looked over, not applied",
+        "authorizing" => "Waiting for approval",
+        "running" => "In progress",
+        "succeeded" => "Done",
+        "cancelled" if detail.is_empty() => "Cancelled",
+        // A change stopped while it ran can leave a required component behind.
+        "cancelled" => "Cancelled. Check Installed",
+        "failed" => "Failed",
+        // A review that was never confirmed is marked the same way.
+        "interrupted" => "Did not finish or was never started. Check Installed",
+        other => other,
+    };
+    let mut entry = format!(
+        "{}\n{operation} · {state_words}\n{}",
+        display_name(reference, "", apps),
+        local_time(*created)
+    );
+    if state == "failed" && !detail.is_empty() {
+        entry.push('\n');
+        entry.push_str(plain_detail(detail));
+    }
+    entry
+}
+
+fn repository_entry(repository: &Value) -> String {
+    let mut lines = vec![repository["id"].as_str().unwrap_or("Unknown").to_string()];
+    if let Some(url) = repository["url"].as_str().filter(|u| !u.is_empty()) {
+        lines.push(url.into());
+    }
+    if let (Some(enabled), Some(signed)) = (repository["enabled"].as_bool(), repository["signature_required"].as_bool()) {
+        lines.push(format!(
+            "{} · {}",
+            if enabled { "Turned on" } else { "Turned off" },
+            if signed { "Signature verification required" } else { "Signature verification is off" }
+        ));
+    }
+    lines.join("\n")
 }
 
 /// Where an app's icon comes from, by its id only: never guessed from the name.
@@ -472,48 +620,80 @@ fn card_line(installed: bool, version: &str, repository: Option<&str>) -> String
 }
 
 /// The details window's facts; what the service did not give is left out.
-fn detail_rows(package: &Package, extra: &Value) -> Vec<(&'static str, String)> {
+fn detail_rows(package: &Package, extra: &Value, update: bool, apps: &[App]) -> Vec<(&'static str, String)> {
     let text = |key: &str| extra[key].as_str().unwrap_or("").to_string();
     let size = |key: &str| extra[key].as_u64().filter(|n| *n > 0).map(glib::format_size).map(|s| s.to_string()).unwrap_or_default();
-    let version = if is_commit(&package.3) { "Commit" } else { "Version" };
+    let version = if update {
+        "New commit"
+    } else if is_commit(&package.3) {
+        "Commit"
+    } else {
+        "Version"
+    };
+    let installed = package.2.strip_prefix("Installed commit: ").filter(|_| update);
+    let mut dependencies = text("dependencies");
+    // A runtime ref: its plain name first, the ref under it.
+    if dependencies.split('/').count() == 3 {
+        dependencies = format!("{}\n{dependencies}", runtime_name(&dependencies, apps));
+    }
     let mut rows = vec![
         ("App ID", package.0.clone()),
+        ("Installed commit", installed.unwrap_or_default().to_string()),
         (version, package.3.clone()),
         ("Repository", package.4.clone()),
         ("Trust", package.9.clone()),
         ("Installed size", size("installed_bytes")),
         ("Download", size("download_bytes")),
-        ("Dependencies", text("dependencies")),
+        ("Dependencies", dependencies),
         ("License", text("license")),
         ("Homepage", text("homepage")),
     ];
     // The service writes "Not provided" for a runtime it does not know.
     rows.retain(|(_, value)| !value.is_empty() && value != "Not provided");
+    // The long ids go last, so they push nothing else out of sight.
+    rows.sort_by_key(|(name, _)| name.ends_with("ommit"));
     rows
 }
 
 /// One package as a card like Explore's. The caller puts the button under the text.
-fn package_card(package: &Package, repository: Option<&str>) -> (gtk4::Box, gtk4::Box) {
+fn package_card(package: &Package, repository: Option<&str>, update: bool) -> (gtk4::Box, gtk4::Box) {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-    row.append(&icon_slot(&package.0, &package.1));
+    let apps = known_apps();
+    let title = display_name(&package.0, &package.1, &apps);
+    row.append(&icon_slot(&package.0, &title));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
-    let name = crate::label(&package.1, &["al-name"]);
+    let name = crate::label(&title, &["al-name"]);
     name.set_max_width_chars(32);
     name.set_wrap(false);
     name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     col.append(&name);
-    let facts = crate::label(&card_line(package.6, &package.3, repository), &["al-dev", "dim-label"]);
+    let line = if update {
+        // The service sends commit ids, not version numbers.
+        "Update available".into()
+    } else {
+        card_line(package.6, &package.3, repository)
+    };
+    let facts = crate::label(&line, &["al-dev", "dim-label"]);
     facts.set_max_width_chars(22);
     col.append(&facts);
-    let summary = if package.2.is_empty() { "No summary provided" } else { &package.2 };
-    let summary = crate::label(summary, &["al-sum"]);
+    // For an update the service puts the installed commit here; the catalogue says what the app is.
+    let summary = if update {
+        crate::find(&apps, app_id(&package.0)).map(|a| a.summary.clone()).unwrap_or_default()
+    } else if package.2.is_empty() {
+        "No summary provided".into()
+    } else {
+        package.2.clone()
+    };
+    let summary = crate::label(&summary, &["al-sum"]);
     summary.set_max_width_chars(22);
     summary.set_width_chars(16);
     summary.set_margin_top(5);
     summary.set_lines(2);
     summary.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    col.append(&summary);
+    if !summary.text().is_empty() {
+        col.append(&summary);
+    }
     row.append(&col);
     row.set_vexpand(true);
     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -687,18 +867,31 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                 // Naming the repository tells nothing when there is only one.
                 let several = rows.iter().any(|p| p.4 != rows[0].4);
                 for package in rows {
-                    let (card, col) = package_card(&package, several.then_some(package.4.as_str()));
+                    let (card, col) = package_card(&package, several.then_some(package.4.as_str()), kind == "updates");
                     let action = gtk4::Button::with_label(if kind == "updates" {
                         "Update…"
                     } else {
                         "Details"
                     });
                     action.set_halign(gtk4::Align::Start);
-                    action.set_margin_top(8);
-                    // At the foot of the card, so a row's buttons line up.
-                    action.set_vexpand(true);
-                    action.set_valign(gtk4::Align::End);
-                    col.append(&action);
+                    // Buttons sit at the foot of the card, so a row's buttons line up.
+                    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    buttons.set_vexpand(true);
+                    buttons.set_valign(gtk4::Align::End);
+                    buttons.set_margin_top(8);
+                    buttons.append(&action);
+                    if kind == "updates" {
+                        // The commits are in the details window.
+                        let more = gtk4::Button::with_label("Details");
+                        let (package, status, page) = (package.clone(), status.clone(), page.clone());
+                        more.connect_clicked(move |_| {
+                            if let Some(parent) = page.root().and_downcast::<gtk4::Window>() {
+                                details(parent, package.clone(), status.clone(), true)
+                            }
+                        });
+                        buttons.append(&more);
+                    }
+                    col.append(&buttons);
                     let status = status.clone();
                     let page = page.clone();
                     action.connect_clicked(move |_| {
@@ -706,7 +899,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                             if kind == "updates" {
                                 plan(parent, "update".into(), package.clone(), status.clone())
                             } else {
-                                details(parent, package.clone(), status.clone())
+                                details(parent, package.clone(), status.clone(), false)
                             }
                         }
                     });
@@ -765,6 +958,8 @@ fn information_page(history: bool) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let label = text("Loading…");
     let refresh = gtk4::Button::with_label("Refresh");
+    refresh.set_halign(gtk4::Align::Start);
+    label.set_valign(gtk4::Align::Start);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .child(&label)
@@ -805,17 +1000,7 @@ fn information_page(history: bool) -> gtk4::Box {
                                 .get::<(Vec<Row>,)>()
                                 .map(|v| {
                                     v.0.into_iter()
-                                        .map(|r| {
-                                            format!(
-                                                "{} · {}\n{}\nApp change: {}\n{}\n{}",
-                                                r.3,
-                                                r.1,
-                                                r.2,
-                                                r.0,
-                                                local_time(r.4),
-                                                r.5
-                                            )
-                                        })
+                                        .map(|r| history_entry(&r, &known_apps()))
                                         .collect::<Vec<_>>()
                                         .join("\n\n")
                                 })
@@ -827,15 +1012,7 @@ fn information_page(history: bool) -> gtk4::Box {
                                 .and_then(|v| v.as_array().cloned())
                                 .map(|v| {
                                     v.iter()
-                                        .map(|r| {
-                                            format!(
-                                                "{}\n{}\nEnabled: {} · Signature verification: {}",
-                                                r["id"].as_str().unwrap_or("Unknown"),
-                                                r["url"].as_str().unwrap_or(""),
-                                                r["enabled"],
-                                                r["signature_required"]
-                                            )
-                                        })
+                                        .map(repository_entry)
                                         .collect::<Vec<_>>()
                                         .join("\n\n")
                                 })
@@ -922,7 +1099,7 @@ pub fn page() -> gtk4::Box {
                     match call("CancelTransaction", Some(&(id,).to_variant()), false).await {
                         Ok(_) => progress
                             .set_text("Cancellation requested; waiting for the app manager"),
-                        Err(e) => progress.set_text(&format!("Cancellation unavailable: {e}")),
+                        Err(e) => progress.set_text(&format!("Could not cancel: {}", reason("CancelTransaction", &e))),
                     }
                 } else {
                     progress.set_text("No active transaction started by this window")
@@ -958,6 +1135,16 @@ pub fn page() -> gtk4::Box {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_one_plain_line() {
+        let shown = display_name("app/org.example.A/x86_64/stable", "Calm\nInstall\r\tOther\u{2028}\u{202e}gpj.exe\u{2066}\u{200f}\u{7}", &[]);
+        assert_eq!(shown, "Calm Install Other gpj.exe");
+        let long = display_name("app/org.example.A/x86_64/stable", &"a".repeat(300), &[]);
+        assert_eq!(long.chars().count(), 81);
+        // Nothing left of the name: the id stands in.
+        assert_eq!(display_name("app/org.example.A/x86_64/stable", "\u{202e}\n", &[]), "org.example.A");
+    }
 
     #[test]
     fn icons_come_from_the_catalogue_then_the_install_then_the_theme() {
@@ -998,6 +1185,21 @@ mod card_tests {
     }
 
     #[test]
+    fn names_states_and_failures_read_as_words() {
+        assert_eq!(display_name("app/org.example.A/x86_64/stable", "org.example.A", &[]), "org.example.A");
+        let apps = [App { id: "org.example.A".into(), name: "Example".into(), ..Default::default() }];
+        assert_eq!(display_name("app/org.example.A/x86_64/stable", "org.example.A", &apps), "Example");
+        assert_eq!(display_name("runtime/org.kde.Platform/x86_64/6.9", "", &apps), "KDE Platform 6.9");
+        let row = ("ab".repeat(16), "failed".into(), "app/org.example.A/x86_64/stable".into(), "install".into(), 0, "org.freedesktop.DBus.Error.Failed: stale plan".into());
+        let entry = history_entry(&row, &apps);
+        assert!(entry.starts_with("Example\nInstall · Failed\n"), "{entry}");
+        assert!(entry.ends_with("\nstale plan") && !entry.contains("abab"), "{entry}");
+        let repository = serde_json::json!({"id": "flathub", "url": "https://example.invalid/repo", "enabled": true, "signature_required": true});
+        assert_eq!(repository_entry(&repository), "flathub\nhttps://example.invalid/repo\nTurned on · Signature verification required");
+        assert_eq!(plain_description("\n      One.\n\n      Two.  \n"), "One.\nTwo.");
+    }
+
+    #[test]
     fn the_letter_tile_keeps_the_whole_first_letter() {
         assert_eq!(tile_letter("vlc"), "V");
         assert_eq!(tile_letter("  (old) tool"), "O");
@@ -1018,10 +1220,10 @@ mod card_tests {
     fn missing_details_are_left_out() {
         let commit = "ab".repeat(32);
         let package: Package = ("org.example.A".into(), "A".into(), String::new(), commit.clone(), "flathub".into(), String::new(), false, 0, 0, "Signature check required".into());
-        let rows = detail_rows(&package, &serde_json::json!({"installed_bytes": 123_456_789u64, "download_bytes": 0, "license": "", "dependencies": "Not provided"}));
+        let rows = detail_rows(&package, &serde_json::json!({"installed_bytes": 123_456_789u64, "download_bytes": 0, "license": "", "dependencies": "Not provided"}), false, &[]);
         let names: Vec<_> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(names, ["App ID", "Commit", "Repository", "Trust", "Installed size"]);
-        assert!(rows[4].1.ends_with("MB"), "{}", rows[4].1);
+        assert_eq!(names, ["App ID", "Repository", "Trust", "Installed size", "Commit"]);
+        assert!(rows[3].1.ends_with("MB"), "{}", rows[3].1);
     }
 }
 

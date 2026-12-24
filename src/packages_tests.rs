@@ -171,7 +171,7 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     stack.set_visible_child_name("repositories");
     wait(|| contains(&root, "archon-test"));
     stack.set_visible_child_name("history");
-    wait(|| contains(&root, "cancelled"));
+    wait(|| contains(&root, "Cancelled"));
     stack.set_visible_child_name("settings");
     wait(|| contains(&root, "verified builder"));
     // Only the runner's disposable, unprivileged service process is signalled.
