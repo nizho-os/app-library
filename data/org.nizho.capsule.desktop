@@ -4,5 +4,5 @@ Name=App Library
 Comment=Find and install apps from Flathub
 Exec=nizho-capsule
 Icon=nizho-capsule
-Keywords=app library;capsule;install;apps;software;flatpak;flathub;store;package;update;
+Keywords=app library;capsule;install;uninstall;remove;apps;software;flatpak;flathub;store;package;update;
 Categories=System;PackageManager;
