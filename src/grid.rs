@@ -97,6 +97,7 @@ mod imp {
                 let (x, w) = column(col, n, width);
                 c.size_allocate(&gtk4::Allocation::new(x, row * (h + GAP), w, h), -1);
             }
+            level_names(&cards[..shown], n as usize);
             if self.cols.replace(n) != n {
                 if let Some(f) = self.on_columns.borrow().clone() {
                     // Not from inside a layout pass: `f` may show or hide other widgets.
@@ -114,6 +115,29 @@ mod imp {
 
     fn cards(widget: &Widget) -> Vec<Widget> {
         std::iter::successors(widget.first_child(), |c| c.next_sibling()).filter(|c| c.is_visible()).collect()
+    }
+
+    fn name_of(widget: &Widget) -> Option<gtk4::Label> {
+        if widget.has_css_class("al-name") {
+            return widget.clone().downcast().ok();
+        }
+        std::iter::successors(widget.first_child(), |c| c.next_sibling()).find_map(|c| name_of(&c))
+    }
+
+    /// Where one name in a row takes two lines, its neighbours get the same height.
+    fn level_names(cards: &[Widget], n: usize) {
+        let names: Vec<Vec<gtk4::Label>> = cards.chunks(n).map(|row| row.iter().filter_map(name_of).collect()).collect();
+        // Not from inside a layout pass.
+        glib::idle_add_local_once(move || {
+            for row in names {
+                let tall = row.iter().filter(|l| l.layout().is_wrapped()).map(|l| l.layout().pixel_size().1).max().unwrap_or(-1);
+                for name in row {
+                    if name.height_request() != tall {
+                        name.set_size_request(-1, tall);
+                    }
+                }
+            }
+        });
     }
 
     /// Every row is as tall as the tallest card, so the grid reads as one.

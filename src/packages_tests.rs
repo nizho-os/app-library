@@ -165,15 +165,12 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
         .find_map(|w| w.downcast::<gtk4::Stack>().ok())
         .unwrap();
     stack.set_visible_child_name("installed");
-    wait(|| contains(&root, "No matching applications"));
-    stack.set_visible_child_name("updates");
-    wait(|| contains(&root, "No matching applications"));
-    stack.set_visible_child_name("repositories");
+    wait(|| contains(&root, "No system apps are installed"));
+    wait(|| contains(&root, "No updates found"));
     wait(|| contains(&root, "archon-test"));
+    wait(|| contains(&root, "installed only for your account"));
     stack.set_visible_child_name("history");
     wait(|| contains(&root, "Cancelled"));
-    stack.set_visible_child_name("settings");
-    wait(|| contains(&root, "verified builder"));
     // Only the runner's disposable, unprivileged service process is signalled.
     let pid: u32 = std::env::var("NIZHO_UI_SERVICE_PID")
         .expect("fixture service PID")

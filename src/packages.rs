@@ -82,7 +82,7 @@ fn watch() {
                         }
                     }
                     "TransactionCompleted" => progress.set_text(
-                        "Transaction completed. Refresh Installed or Updates to view the result.",
+                        "Transaction completed. Refresh Installed to view the result.",
                     ),
                     "TransactionFailed" => {
                         if let Some((_, detail)) = value.get::<(String, String)>() {
@@ -602,19 +602,41 @@ fn history_entry(row: &(String, String, String, String, u64, String), apps: &[Ap
     entry
 }
 
-fn repository_entry(repository: &Value) -> String {
-    let mut lines = vec![repository["id"].as_str().unwrap_or("Unknown").to_string()];
-    if let Some(url) = repository["url"].as_str().filter(|u| !u.is_empty()) {
-        lines.push(url.into());
+/// A source of apps as name, address and state.
+fn repository_entry(repository: &Value) -> (String, String, String) {
+    let text = |key: &str| repository[key].as_str().filter(|v| !v.is_empty());
+    let name = match text("title").or_else(|| text("name")) {
+        Some(name) => name,
+        None => match text("id") {
+            Some("flathub") => "Flathub",
+            id => id.unwrap_or("Unknown"),
+        },
+    };
+    let state = match (repository["enabled"].as_bool(), repository["signature_required"].as_bool()) {
+        (Some(enabled), Some(signed)) => format!(
+            "{}, signature verification {}",
+            if enabled { "On" } else { "Off" },
+            if signed { "required" } else { "not required" }
+        ),
+        _ => String::new(),
+    };
+    (name.into(), text("url").unwrap_or_default().into(), state)
+}
+
+fn repository_row((name, url, state): &(String, String, String)) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+    let words = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+    words.set_hexpand(true);
+    words.append(&crate::label(name, &["al-name"]));
+    if !url.is_empty() {
+        words.append(&crate::label(url, &["al-dev", "dim-label"]));
     }
-    if let (Some(enabled), Some(signed)) = (repository["enabled"].as_bool(), repository["signature_required"].as_bool()) {
-        lines.push(format!(
-            "{} · {}",
-            if enabled { "Turned on" } else { "Turned off" },
-            if signed { "Signature verification required" } else { "Signature verification is off" }
-        ));
-    }
-    lines.join("\n")
+    row.append(&words);
+    let state = crate::label(state, &["al-dev"]);
+    state.set_valign(gtk4::Align::Center);
+    state.set_wrap(false);
+    row.append(&state);
+    row
 }
 
 /// Where an app's icon comes from, by its id only: never guessed from the name.
@@ -743,8 +765,10 @@ fn package_card(package: &Package, repository: Option<&str>, update: bool) -> (g
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
     let name = crate::label(&title, &["al-name"]);
-    name.set_max_width_chars(32);
-    name.set_wrap(false);
+    // Up to two lines; the grid keeps the lines below level across a row.
+    name.set_max_width_chars(22);
+    name.set_lines(2);
+    name.set_yalign(0.0);
     name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     col.append(&name);
     let line = if update {
@@ -782,15 +806,38 @@ fn package_card(package: &Package, repository: Option<&str>, update: bool) -> (g
     card.append(&row);
     (card, col)
 }
-fn list_page(kind: &'static str) -> gtk4::Box {
-    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    let system = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    if kind == "updates" {
-        system.append(&text("System image deployment"));
-        system.append(&super::archon::page());
-        system.append(&text("Application updates · Flatpak"));
-        page.append(&system);
+/// A package card with its buttons: Details, or Update… and Details when there is an update.
+fn action_card(package: Package, several: bool, update: bool, status: &gtk4::Label, page: &gtk4::Box) -> gtk4::Box {
+    let (card, col) = package_card(&package, several.then_some(package.4.as_str()), update);
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    // Buttons sit at the foot of the card, so a row's buttons line up.
+    buttons.set_vexpand(true);
+    buttons.set_valign(gtk4::Align::End);
+    buttons.set_margin_top(8);
+    let button = |label: &str, act: fn(gtk4::Window, Package, gtk4::Label)| {
+        let button = gtk4::Button::with_label(label);
+        let (package, status, page) = (package.clone(), status.clone(), page.clone());
+        button.connect_clicked(move |_| {
+            if let Some(parent) = page.root().and_downcast::<gtk4::Window>() {
+                act(parent, package.clone(), status.clone())
+            }
+        });
+        buttons.append(&button);
+    };
+    if update {
+        button("Update…", |parent, package, status| plan(parent, "update".into(), package, status));
+        // The commits are in the details window.
+        button("Details", |parent, package, status| details(parent, package, status, true));
+    } else {
+        button("Details", |parent, package, status| details(parent, package, status, false));
     }
+    col.append(&buttons);
+    card
+}
+
+/// Discover: search all the system apps.
+fn discover_page() -> gtk4::Box {
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let controls = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     let filters = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     let search = gtk4::SearchEntry::new();
@@ -813,13 +860,9 @@ fn list_page(kind: &'static str) -> gtk4::Box {
     let refresh = gtk4::Button::with_label("Refresh");
     let next = gtk4::Button::with_label("Next page");
     controls.append(&search);
-    if kind == "discover" {
-        filters.append(&category)
-    }
+    filters.append(&category);
     filters.append(&refresh);
-    if kind == "discover" {
-        filters.append(&next)
-    }
+    filters.append(&next);
     controls.append(&filters);
     page.append(&controls);
     let status = text("Ready");
@@ -848,7 +891,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
         let page = page.clone();
         let offset = offset.clone();
         let generation = generation.clone();
-        let (scroll, notice, controls, system) = (scroll.clone(), notice.clone(), controls.clone(), system.clone());
+        let (scroll, notice, controls) = (scroll.clone(), notice.clone(), controls.clone());
         move || {
             generation.set(generation.get() + 1);
             let current = generation.get();
@@ -869,7 +912,7 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     .map(|s| s.string().to_string())
                     .unwrap_or_default()
             };
-            let (scroll, notice, controls, system) = (scroll.clone(), notice.clone(), controls.clone(), system.clone());
+            let (scroll, notice, controls) = (scroll.clone(), notice.clone(), controls.clone());
             spinner.set_visible(true);
             spinner.start();
             status.set_text("Loading from Archon…");
@@ -878,22 +921,9 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                 notice.show("Loading from Archon…", false);
             }
             glib::MainContext::default().spawn_local(async move {
-                let method = match kind {
-                    "installed" => "GetInstalledPackages",
-                    "updates" => "GetAvailableUpdates",
-                    _ => "SearchPackages",
-                };
+                let method = "SearchPackages";
                 let args = (query.clone(), category, start, 50u32).to_variant();
-                let result = call(
-                    method,
-                    if kind == "discover" {
-                        Some(&args)
-                    } else {
-                        None
-                    },
-                    false,
-                )
-                .await;
+                let result = call(method, Some(&args), false).await;
                 if generation.get() != current {
                     return;
                 }
@@ -904,7 +934,6 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     scroll.set_visible(false);
                     status.set_visible(false);
                     controls.set_visible(!failed);
-                    system.set_visible(!failed);
                     notice.show(message, failed);
                 };
                 while let Some(child) = list.first_child() {
@@ -921,67 +950,19 @@ fn list_page(kind: &'static str) -> gtk4::Box {
                     nothing("Archon returned an unsupported catalogue format.", true);
                     return;
                 };
-                let rows: Vec<_> = rows
-                    .into_iter()
-                    .filter(|p| {
-                        kind == "discover"
-                            || p.1.to_lowercase().contains(&query.to_lowercase())
-                            || p.0.to_lowercase().contains(&query.to_lowercase())
-                    })
-                    .collect();
                 if rows.is_empty() {
                     nothing("No matching applications", false);
                     return;
                 }
                 controls.set_visible(true);
-                system.set_visible(true);
                 notice.area.set_visible(false);
                 scroll.set_visible(true);
                 status.set_visible(true);
-                status.set_text(if kind == "updates" {
-                    "Application updates · System deployment status is shown above"
-                } else {
-                    "Apps from Flathub, a third-party repository · Signature verification required"
-                });
+                status.set_text("Apps from Flathub, a third-party repository · Signature verification required");
                 // Naming the repository tells nothing when there is only one.
                 let several = rows.iter().any(|p| p.4 != rows[0].4);
                 for package in rows {
-                    let (card, col) = package_card(&package, several.then_some(package.4.as_str()), kind == "updates");
-                    let action = gtk4::Button::with_label(if kind == "updates" {
-                        "Update…"
-                    } else {
-                        "Details"
-                    });
-                    action.set_halign(gtk4::Align::Start);
-                    // Buttons sit at the foot of the card, so a row's buttons line up.
-                    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                    buttons.set_vexpand(true);
-                    buttons.set_valign(gtk4::Align::End);
-                    buttons.set_margin_top(8);
-                    buttons.append(&action);
-                    if kind == "updates" {
-                        // The commits are in the details window.
-                        let more = gtk4::Button::with_label("Details");
-                        let (package, status, page) = (package.clone(), status.clone(), page.clone());
-                        more.connect_clicked(move |_| {
-                            if let Some(parent) = page.root().and_downcast::<gtk4::Window>() {
-                                details(parent, package.clone(), status.clone(), true)
-                            }
-                        });
-                        buttons.append(&more);
-                    }
-                    col.append(&buttons);
-                    let status = status.clone();
-                    let page = page.clone();
-                    action.connect_clicked(move |_| {
-                        if let Some(parent) = page.root().and_downcast::<gtk4::Window>() {
-                            if kind == "updates" {
-                                plan(parent, "update".into(), package.clone(), status.clone())
-                            } else {
-                                details(parent, package.clone(), status.clone(), false)
-                            }
-                        }
-                    });
+                    let card = action_card(package, several, false, &status, &page);
                     list.append(&card);
                 }
             });
@@ -1033,6 +1014,211 @@ fn add_reload(page: &gtk4::Box, reload: impl Fn() + 'static) {
     group.add_action(&action);
     page.insert_action_group("list", Some(&group));
 }
+/// A heading over a card grid; hidden until it has cards.
+fn section(title: &str) -> (gtk4::Box, gtk4::Box) {
+    let area = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    area.append(&crate::label(title, &["al-h2"]));
+    let grid = crate::grid::card_grid(0, None);
+    area.append(&grid);
+    area.set_visible(false);
+    // The cards' buttons expand inside their card only; the sections keep their own height.
+    area.set_vexpand(false);
+    (area, grid)
+}
+
+fn clear(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child)
+    }
+}
+
+/// A list of thin rows in one frame.
+fn row_list() -> gtk4::ListBox {
+    let list = gtk4::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk4::SelectionMode::None);
+    list
+}
+
+fn thin_row(list: &gtk4::ListBox, child: &impl IsA<gtk4::Widget>) {
+    let row = gtk4::ListBoxRow::new();
+    row.set_activatable(false);
+    row.set_focusable(false);
+    child.set_margin_top(10);
+    child.set_margin_bottom(10);
+    child.set_margin_start(14);
+    child.set_margin_end(14);
+    row.set_child(Some(child));
+    list.append(&row);
+}
+
+/// What the update check came back with.
+type Updates = Option<Result<Vec<Package>, String>>;
+
+/// Installed apps, those with an update first, and where they come from.
+fn installed_page() -> gtk4::Box {
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    let controls = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let search = gtk4::SearchEntry::new();
+    search.set_size_request(640, -1);
+    search.set_placeholder_text(Some("Search installed apps"));
+    let refresh = gtk4::Button::with_label("Refresh");
+    controls.append(&search);
+    controls.append(&refresh);
+    page.append(&controls);
+    // Filled by the card buttons while a change is prepared.
+    let status = text("");
+    status.set_visible(false);
+    status.connect_label_notify(|l| l.set_visible(!l.text().is_empty()));
+    page.append(&status);
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 28);
+    let (updates, updates_grid) = section("Updates");
+    let quiet = crate::label("", &["dim-label"]);
+    let (installed, installed_grid) = section("Installed");
+    let none = crate::label("", &["dim-label"]);
+    content.append(&updates);
+    content.append(&quiet);
+    content.append(&installed);
+    content.append(&none);
+    let system = row_list();
+    thin_row(&system, &super::archon::row());
+    content.append(&system);
+    let sources = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    sources.append(&crate::label("Where these apps come from", &["al-h2"]));
+    let repositories = row_list();
+    sources.append(&repositories);
+    sources.append(&crate::label("Apps you installed only for your account are under Installed & updates.", &["al-dev", "dim-label"]));
+    content.append(&sources);
+    let scroll = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&content)
+        .build();
+    scroll.set_visible(false);
+    page.append(&scroll);
+    let notice = Rc::new(Notice::new());
+    page.append(&notice.area);
+
+    let apps = Rc::new(RefCell::new(Vec::<Package>::new()));
+    let found: Rc<RefCell<Updates>> = Rc::default();
+    let render: Rc<dyn Fn()> = Rc::new({
+        let (page, search, status, apps, found) = (page.clone(), search.clone(), status.clone(), apps.clone(), found.clone());
+        let (updates, updates_grid, quiet, installed, installed_grid, none) = (updates.clone(), updates_grid.clone(), quiet.clone(), installed.clone(), installed_grid.clone(), none.clone());
+        move || {
+            let query = search.text().to_lowercase();
+            let known = known_apps();
+            let matches = |p: &Package| p.0.to_lowercase().contains(&query) || display_name(&p.0, &p.1, &known).to_lowercase().contains(&query);
+            let found = found.borrow();
+            let waiting: &[Package] = match found.as_ref() {
+                Some(Ok(rows)) => rows,
+                _ => &[],
+            };
+            let fill = |area: &gtk4::Box, grid: &gtk4::Box, rows: Vec<&Package>, update: bool| {
+                clear(grid);
+                area.set_visible(!rows.is_empty());
+                let several = rows.iter().any(|p| p.4 != rows[0].4);
+                for package in rows {
+                    grid.append(&action_card(package.clone(), several, update, &status, &page));
+                }
+            };
+            let first: Vec<&Package> = waiting.iter().filter(|p| matches(p)).collect();
+            let apps = apps.borrow();
+            let rest: Vec<&Package> = apps.iter().filter(|p| matches(p) && !waiting.iter().any(|u| u.0 == p.0)).collect();
+            let line = match found.as_ref() {
+                None => "Checking for updates…".to_string(),
+                Some(Err(why)) => format!("Could not check for updates: {why}"),
+                Some(Ok(rows)) if rows.is_empty() => "No updates found".into(),
+                Some(Ok(_)) => String::new(),
+            };
+            quiet.set_text(&line);
+            quiet.set_visible(!line.is_empty() && query.is_empty());
+            let empty = first.is_empty() && rest.is_empty();
+            none.set_text(if query.is_empty() { "No system apps are installed" } else { "No matching applications" });
+            none.set_visible(empty);
+            fill(&updates, &updates_grid, first, true);
+            fill(&installed, &installed_grid, rest, false);
+        }
+    });
+    let generation = Rc::new(Cell::new(0u64));
+    let load: Rc<dyn Fn()> = Rc::new({
+        let (render, apps, found, scroll, notice, controls, repositories) = (render.clone(), apps.clone(), found.clone(), scroll.clone(), notice.clone(), controls.clone(), repositories.clone());
+        move || {
+            generation.set(generation.get() + 1);
+            let (current, generation) = (generation.get(), generation.clone());
+            let (render, apps, found, scroll, notice, controls, repositories) = (render.clone(), apps.clone(), found.clone(), scroll.clone(), notice.clone(), controls.clone(), repositories.clone());
+            if !scroll.is_visible() {
+                notice.show("Loading from Archon…", false);
+            }
+            found.replace(None);
+            glib::MainContext::default().spawn_local(async move {
+                let rows = package_list("GetInstalledPackages").await;
+                if generation.get() != current {
+                    return;
+                }
+                match rows {
+                    Ok(rows) => apps.replace(rows),
+                    Err(why) => {
+                        scroll.set_visible(false);
+                        controls.set_visible(false);
+                        notice.show(&why, true);
+                        return;
+                    }
+                };
+                notice.area.set_visible(false);
+                scroll.set_visible(true);
+                controls.set_visible(true);
+                render();
+                let reply = call("GetRepositories", None, false).await;
+                if generation.get() != current {
+                    return;
+                }
+                while let Some(row) = repositories.row_at_index(0) {
+                    repositories.remove(&row);
+                }
+                let lines = match reply {
+                    Ok(value) => value
+                        .get::<(String,)>()
+                        .and_then(|v| serde_json::from_str::<Value>(&v.0).ok())
+                        .and_then(|v| v.as_array().map(|v| v.iter().map(repository_entry).collect::<Vec<_>>()))
+                        .unwrap_or_else(|| vec![("Unsupported repository format".into(), String::new(), String::new())]),
+                    Err(e) => vec![(reason("GetRepositories", &e), String::new(), String::new())],
+                };
+                for line in lines {
+                    thin_row(&repositories, &repository_row(&line));
+                }
+                // Last: asking Flathub what is new can take a while.
+                let rows = package_list("GetAvailableUpdates").await;
+                if generation.get() != current {
+                    return;
+                }
+                found.replace(Some(rows));
+                render();
+            });
+        }
+    });
+    refresh.connect_clicked({
+        let load = load.clone();
+        move |_| load()
+    });
+    notice.retry.connect_clicked({
+        let load = load.clone();
+        move |_| load()
+    });
+    search.connect_search_changed(move |_| render());
+    add_reload(&page, {
+        let load = load.clone();
+        move || load()
+    });
+    page.connect_map(move |_| load());
+    page
+}
+
+/// A list of packages, or why there is none.
+async fn package_list(method: &str) -> Result<Vec<Package>, String> {
+    let value = call(method, None, false).await.map_err(|e| reason(method, &e))?;
+    value.get::<(Vec<Package>,)>().map(|v| v.0).ok_or_else(|| "Archon returned an unsupported catalogue format.".into())
+}
+
 fn information_page(history: bool) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     let label = text("Loading…");
@@ -1091,7 +1277,10 @@ fn information_page(history: bool) -> gtk4::Box {
                                 .and_then(|v| v.as_array().cloned())
                                 .map(|v| {
                                     v.iter()
-                                        .map(repository_entry)
+                                        .map(|r| {
+                                            let (name, url, state) = repository_entry(r);
+                                            [name, url, state].join("\n")
+                                        })
                                         .collect::<Vec<_>>()
                                         .join("\n\n")
                                 })
@@ -1133,28 +1322,17 @@ pub fn page() -> gtk4::Box {
     let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     outer.set_margin_top(16);
     outer.set_vexpand(true);
-    let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
     let stack = gtk4::Stack::new();
     stack.set_hexpand(true);
     stack.set_vexpand(true);
-    let sidebar = gtk4::StackSidebar::new();
-    sidebar.set_stack(&stack);
-    content.append(&sidebar);
-    content.append(&stack);
-    stack.add_titled(&list_page("discover"), Some("discover"), "Discover");
-    stack.add_titled(&list_page("installed"), Some("installed"), "Installed");
-    stack.add_titled(&list_page("updates"), Some("updates"), "Updates");
-    stack.add_titled(
-        &information_page(false),
-        Some("repositories"),
-        "Repositories",
-    );
+    let tabs = gtk4::StackSwitcher::new();
+    tabs.set_stack(Some(&stack));
+    tabs.set_halign(gtk4::Align::Start);
+    stack.add_titled(&discover_page(), Some("discover"), "Discover");
+    stack.add_titled(&installed_page(), Some("installed"), "Installed");
     stack.add_titled(&information_page(true), Some("history"), "History");
-    let settings = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-    settings.append(&text("Archon manages the system Flatpak installation. Apps installed for your account alone stay in App Library’s Installed & updates. Repository trust changes require the administrator’s native tools. System package image building is unavailable until a verified builder is configured."));
-
-    stack.add_titled(&settings, Some("settings"), "Settings");
-    outer.append(&content);
+    outer.append(&tabs);
+    outer.append(&stack);
     let running = ACTIVE.with(|active| active.borrow().is_some());
     let progress = text(if running { "An app change is running." } else { "" });
     progress.set_visible(running);
@@ -1299,7 +1477,9 @@ mod card_tests {
         assert!(entry.starts_with("Example\nInstall · Failed\n"), "{entry}");
         assert!(entry.ends_with("\nstale plan") && !entry.contains("abab"), "{entry}");
         let repository = serde_json::json!({"id": "flathub", "url": "https://example.invalid/repo", "enabled": true, "signature_required": true});
-        assert_eq!(repository_entry(&repository), "flathub\nhttps://example.invalid/repo\nTurned on · Signature verification required");
+        let (name, url, state) = repository_entry(&repository);
+        assert_eq!((name.as_str(), url.as_str()), ("Flathub", "https://example.invalid/repo"));
+        assert_eq!(state, "On, signature verification required");
         assert_eq!(plain_description("\n      One.\n\n      Two.  \n"), "One.\nTwo.");
     }
 
@@ -1378,7 +1558,9 @@ mod fixture_tests {
             let row = (text(&r[0]), text(&r[1]), text(&r[2]), text(&r[3]), r[4].as_u64().unwrap(), text(&r[5]));
             shown.push(history_entry(&row, &[]));
         }
-        shown.extend(reply("GetRepositories").as_array().unwrap().iter().map(repository_entry));
+        for (name, url, state) in reply("GetRepositories").as_array().unwrap().iter().map(repository_entry) {
+            shown.extend([name, url, state]);
+        }
         for text in shown {
             assert!(!raw(&text), "{text}");
         }

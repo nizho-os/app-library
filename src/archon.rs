@@ -36,15 +36,31 @@ fn status_text(status: &Status) -> String {
     lines.join("\n")
 }
 
-pub fn page() -> gtk4::Box {
-    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
-    page.set_margin_top(12);
+/// Nizho has its own updates app. Where that is missing, the facts are shown here.
+pub fn row() -> gtk4::Box {
+    if let Some(updates) = glib::find_program_in_path("nizho-update") {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+        let label = gtk4::Label::new(Some("Nizho has its own updates"));
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        let open = gtk4::Button::with_label("Open System Updates");
+        open.set_valign(gtk4::Align::Center);
+        open.connect_clicked(move |_| {
+            if let Err(error) = gio::Subprocess::newv(&[updates.as_os_str()], gio::SubprocessFlags::NONE) {
+                eprintln!("nizho-capsule: System Updates did not start: {error}");
+            }
+        });
+        row.append(&label);
+        row.append(&open);
+        return row;
+    }
+    let page = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
     let label = gtk4::Label::new(Some("Loading OS image status…"));
     label.set_wrap(true);
     label.set_selectable(true);
     label.set_xalign(0.0);
     let refresh = gtk4::Button::with_label("Refresh system status");
-    refresh.set_halign(gtk4::Align::Start);
+    refresh.set_valign(gtk4::Align::Center);
     page.append(&label);
     page.append(&refresh);
     let update = move || {
