@@ -1323,6 +1323,117 @@ mod card_tests {
     }
 }
 
+/// The service's answers in the shape it sends them, and a check against its source.
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+
+    fn fixture() -> Value {
+        serde_json::from_str(include_str!("archon_fixture.json")).unwrap()
+    }
+    fn reply(method: &str) -> Value {
+        fixture()["replies"][method].clone()
+    }
+    fn text(v: &Value) -> String {
+        v.as_str().unwrap().to_string()
+    }
+    fn packages(method: &str) -> Vec<Package> {
+        let row = |p: &Value| {
+            assert_eq!(p.as_array().unwrap().len(), 10);
+            (text(&p[0]), text(&p[1]), text(&p[2]), text(&p[3]), text(&p[4]), text(&p[5]), p[6].as_bool().unwrap(), p[7].as_u64().unwrap(), p[8].as_u64().unwrap(), text(&p[9]))
+        };
+        reply(method).as_array().unwrap().iter().map(row).collect()
+    }
+    /// A commit or transaction id, or a D-Bus error name, on screen.
+    fn raw(text: &str) -> bool {
+        text.split(|c: char| !c.is_ascii_hexdigit()).any(|word| word.len() >= 32) || text.contains("org.freedesktop.")
+    }
+
+    #[test]
+    fn nothing_a_list_shows_is_raw() {
+        let mut shown = Vec::new();
+        for method in ["SearchPackages", "GetInstalledPackages", "GetAvailableUpdates"] {
+            for p in packages(method) {
+                shown.push(display_name(&p.0, &p.1, &[]));
+                if method != "GetAvailableUpdates" {
+                    shown.push(card_line(p.6, &p.3, None));
+                }
+            }
+        }
+        for r in reply("GetTransactionHistory").as_array().unwrap() {
+            let row = (text(&r[0]), text(&r[1]), text(&r[2]), text(&r[3]), r[4].as_u64().unwrap(), text(&r[5]));
+            shown.push(history_entry(&row, &[]));
+        }
+        shown.extend(reply("GetRepositories").as_array().unwrap().iter().map(repository_entry));
+        for text in shown {
+            assert!(!raw(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn details_and_review_read_the_service_shape() {
+        let updates = packages("GetAvailableUpdates");
+        let details = reply("GetPackageDetails");
+        let rows = detail_rows(&updates[0], &details, true, &[]);
+        let names: Vec<_> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(names, ["App ID", "Repository", "Trust", "Installed size", "Download", "Dependencies", "License", "Installed commit", "New commit"]);
+        assert!(rows[5].1.starts_with("KDE Platform 6.9\n"), "{}", rows[5].1);
+        let plan = reply("PlanTransaction");
+        let (items, totals) = plan_items(&plan.to_string(), "app/org.videolan.VLC/x86_64/stable", "install", "VLC", &[]).unwrap();
+        assert_eq!((items.len(), totals.len()), (2, 2));
+    }
+
+    fn after<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let start = text.find(from).unwrap_or_else(|| panic!("{from} is gone"));
+        let rest = &text[start + from.len()..];
+        &rest[..rest.find(to).unwrap_or_else(|| panic!("{to} is gone after {from}"))]
+    }
+    /// The keys of the dictionaries written in a piece of Python.
+    fn keys(python: &str) -> Vec<String> {
+        let parts: Vec<&str> = python.split('"').collect();
+        let mut keys: Vec<String> = (1..parts.len().saturating_sub(1))
+            .step_by(2)
+            .filter(|&i| parts[i + 1].starts_with(':'))
+            .map(|i| parts[i].to_string())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    /// Run when the pinned service or Archon changes:
+    /// NIZHO_ARCHON_SERVICE_SRC=<nizho>/archon-service/src NIZHO_ARCHON_SOURCE=<archon>
+    /// cargo test the_fixture_matches -- --ignored
+    #[test]
+    #[ignore = "needs the service and Archon sources"]
+    fn the_fixture_matches_the_service_source() {
+        let fixture = fixture();
+        let read = |variable: &str, file: &str| {
+            let root = std::env::var(variable).unwrap_or_else(|_| panic!("set {variable}"));
+            std::fs::read_to_string(std::path::Path::new(&root).join(file)).unwrap()
+        };
+        let manager = read("NIZHO_ARCHON_SERVICE_SRC", "manager.rs");
+        for (name, fields) in fixture["structs"].as_object().unwrap() {
+            let body = after(&manager, &format!("pub struct {name} {{"), "\n}");
+            let found: Vec<String> = body
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("pub "))
+                .map(|l| l.trim_end_matches(',').replace(": ", ":"))
+                .collect();
+            assert_eq!(serde_json::json!(found), *fields, "{name}");
+        }
+        let bridge = read("NIZHO_ARCHON_SOURCE", "crates/archon-distro/src/flatpak_bridge.py");
+        for (name, from, to) in [
+            ("package", "def package(", "\ndef "),
+            ("change", "changes.append({", "})"),
+            ("repository", "return [{", "}"),
+            ("details_appstream", "info = {", "result[appid] = info"),
+        ] {
+            assert_eq!(serde_json::json!(keys(after(&bridge, from, to))), fixture["bridge_keys"][name], "{name}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod message_tests {
     use super::*;

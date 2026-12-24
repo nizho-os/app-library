@@ -1,0 +1,271 @@
+{
+ "source": {
+  "service": "nizho-os/nizho 190a4a3 archon-service/src",
+  "archon": "nizho-os/archon e225196dd98656a1db43ee5ebf7e3db7ea9ea3e8"
+ },
+ "structs": {
+  "Package": [
+   "id:String",
+   "name:String",
+   "summary:String",
+   "version:String",
+   "repository:String",
+   "backend:String",
+   "installed:bool",
+   "download_bytes:u64",
+   "installed_bytes:u64",
+   "trust:String"
+  ],
+  "SystemStatus": [
+   "installed_image:String",
+   "installed_version:String",
+   "staged_image:String",
+   "staged_version:String",
+   "staged_state:String",
+   "reboot_required:bool",
+   "rollback_available:bool",
+   "rollback_queued:bool",
+   "read_only:bool"
+  ],
+  "Plan": [
+   "id:String",
+   "expires_at:u64",
+   "backend:String",
+   "details:String"
+  ],
+  "Transaction": [
+   "id:String",
+   "state:String",
+   "package:String",
+   "operation:String",
+   "created_at:u64",
+   "detail:String"
+  ]
+ },
+ "bridge_keys": {
+  "package": [
+   "backend",
+   "download_bytes",
+   "id",
+   "installed",
+   "installed_bytes",
+   "name",
+   "repository",
+   "summary",
+   "trust",
+   "version"
+  ],
+  "change": [
+   "action",
+   "commit",
+   "download_bytes",
+   "installed_bytes",
+   "package",
+   "repository"
+  ],
+  "repository": [
+   "enabled",
+   "id",
+   "signature_required",
+   "url"
+  ],
+  "details_appstream": [
+   "categories",
+   "description",
+   "homepage",
+   "license",
+   "name",
+   "summary"
+  ]
+ },
+ "replies": {
+  "SearchPackages": [
+   [
+    "app/org.videolan.VLC/x86_64/stable",
+    "VLC",
+    "Plays video and music files",
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "flathub",
+    "flatpak-system",
+    false,
+    45088768,
+    102760448,
+    "signature-required"
+   ],
+   [
+    "app/org.example.Bare/x86_64/stable",
+    "org.example.Bare",
+    "",
+    "",
+    "flathub",
+    "flatpak-system",
+    false,
+    0,
+    0,
+    "signature-required"
+   ]
+  ],
+  "GetInstalledPackages": [
+   [
+    "app/org.gimp.GIMP/x86_64/stable",
+    "GNU Image Manipulation Program",
+    "Edit photos and pictures",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "flathub",
+    "flatpak-system",
+    true,
+    0,
+    412000000,
+    "signature-required"
+   ],
+   [
+    "app/org.example.Bare/x86_64/stable",
+    "org.example.Bare",
+    "",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "flathub",
+    "flatpak-system",
+    true,
+    0,
+    1000000,
+    "signature-required"
+   ]
+  ],
+  "GetAvailableUpdates": [
+   [
+    "app/org.videolan.VLC/x86_64/stable",
+    "org.videolan.VLC",
+    "Installed commit: d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "flathub",
+    "flatpak-system",
+    true,
+    0,
+    102760448,
+    "signature-required"
+   ],
+   [
+    "app/org.gimp.GIMP/x86_64/stable",
+    "org.gimp.GIMP",
+    "Installed commit: e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+    "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "flathub",
+    "flatpak-system",
+    true,
+    0,
+    412000000,
+    "signature-required"
+   ]
+  ],
+  "GetRepositories": [
+   {
+    "id": "flathub",
+    "url": "https://dl.flathub.org/repo/",
+    "enabled": true,
+    "signature_required": true
+   }
+  ],
+  "GetTransactionHistory": [
+   [
+    "11111111111111111111111111111111",
+    "planned",
+    "app/org.videolan.VLC/x86_64/stable",
+    "install",
+    1700000500,
+    ""
+   ],
+   [
+    "22222222222222222222222222222222",
+    "succeeded",
+    "app/org.gimp.GIMP/x86_64/stable",
+    "install",
+    1700000400,
+    ""
+   ],
+   [
+    "33333333333333333333333333333333",
+    "failed",
+    "app/org.inkscape.Inkscape/x86_64/stable",
+    "update",
+    1700000300,
+    "org.freedesktop.DBus.Error.Failed: stale plan: native resolution or trust policy changed"
+   ],
+   [
+    "44444444444444444444444444444444",
+    "interrupted",
+    "app/org.blender.Blender/x86_64/stable",
+    "remove",
+    1700000200,
+    "Service restarted; inspect native state and create a fresh plan"
+   ],
+   [
+    "55555555555555555555555555555555",
+    "cancelled",
+    "app/org.example.Bare/x86_64/stable",
+    "install",
+    1700000100,
+    ""
+   ]
+  ],
+  "GetSystemStatus": [
+   "ghcr.io/nizho-os/nizho:latest",
+   "",
+   "",
+   "",
+   "none",
+   false,
+   false,
+   false,
+   true
+  ],
+  "GetPackageDetails": {
+   "name": "VLC",
+   "summary": "Plays video and music files",
+   "categories": [
+    "AudioVideo"
+   ],
+   "description": "\n      VLC plays most video and music files.\n    \n      It needs no account.\n    ",
+   "license": "GPL-2.0+",
+   "homepage": "",
+   "metadata": "[Application]\nname=org.videolan.VLC\nruntime=org.kde.Platform/x86_64/6.9\n",
+   "dependencies": "org.kde.Platform/x86_64/6.9",
+   "id": "app/org.videolan.VLC/x86_64/stable",
+   "version": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "repository": "flathub",
+   "backend": "flatpak-system",
+   "installed": false,
+   "download_bytes": 45088768,
+   "installed_bytes": 102760448,
+   "trust": "signature-required"
+  },
+  "PlanTransaction": {
+   "schema_version": 1,
+   "backend": "flatpak-system",
+   "request": {
+    "action": "install",
+    "package": "app/org.videolan.VLC/x86_64/stable",
+    "repository": "flathub"
+   },
+   "changes": [
+    {
+     "action": 0,
+     "package": "app/org.videolan.VLC/x86_64/stable",
+     "repository": "flathub",
+     "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+     "download_bytes": 45088768,
+     "installed_bytes": 102760448
+    },
+    {
+     "action": 0,
+     "package": "runtime/org.kde.Platform/x86_64/6.9",
+     "repository": "flathub",
+     "commit": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+     "download_bytes": 389000000,
+     "installed_bytes": 1020000000
+    }
+   ],
+   "installed_state": [],
+   "policy_fingerprint": "0707070707070707070707070707070707070707070707070707070707070707"
+  }
+ }
+}
