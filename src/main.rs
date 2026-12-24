@@ -6,6 +6,7 @@ mod app;
 #[cfg(feature = "archon")]
 mod archon;
 mod catalog;
+mod columns;
 mod grid;
 #[cfg(feature = "archon")]
 mod packages;
@@ -65,6 +66,8 @@ label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
 .al-h2 { font-size: 15px; font-weight: 600; }
 .al-all { min-height: 0; padding: 2px 8px; }
 .al-back { margin-left: -8px; }
+.al-link { min-height: 0; padding: 0; }
+.al-fact { padding: 0; }
 .al-sub { font-size: 14px; }
 .al-fact-k { font-size: 12px; }
 .al-fact-v { font-size: 15px; font-weight: 600; }
@@ -613,17 +616,6 @@ fn shelf_heading(body: &gtk4::Box, title: &str, note: &str) -> gtk4::Box {
     h
 }
 
-fn grid(cols: u32) -> gtk4::FlowBox {
-    let g = gtk4::FlowBox::new();
-    g.set_homogeneous(true);
-    g.set_max_children_per_line(cols);
-    g.set_min_children_per_line(1);
-    g.set_selection_mode(gtk4::SelectionMode::None);
-    g.set_column_spacing(12);
-    g.set_row_spacing(12);
-    g
-}
-
 fn app_icon(a: Option<&App>, size: i32) -> gtk4::Image {
     let i = match a.and_then(|a| a.icon.as_ref()) {
         Some(p) => gtk4::Image::from_file(p),
@@ -1042,7 +1034,6 @@ fn app_page(st: &S, a: &App) {
     let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 22);
     top.append(&app_icon(Some(a), 96));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    col.set_hexpand(true);
     col.set_valign(gtk4::Align::Center);
     col.append(&label(&a.name, &["al-h1"]));
     col.append(&publisher(a));
@@ -1050,39 +1041,48 @@ fn app_page(st: &S, a: &App) {
     top.append(&col);
     let actions = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
     actions.set_valign(gtk4::Align::Center);
+    actions.set_margin_start(10);
     top.append(&actions);
     body.append(&top);
     let note = label("", &["caption"]);
-    note.set_xalign(1.0);
+    note.set_xalign(0.0);
     note.set_visible(false);
     note.set_margin_top(8);
     body.append(&note);
     fill_actions(st, a, &actions, &note);
 
-    let facts = gtk4::Box::new(gtk4::Orientation::Horizontal, 40);
+    // Wraps to two or three a line on a narrow window instead of breaking words.
+    let facts = gtk4::FlowBox::new();
+    facts.set_selection_mode(gtk4::SelectionMode::None);
+    facts.set_column_spacing(40);
+    facts.set_row_spacing(14);
+    facts.set_max_children_per_line(4);
+    facts.set_min_children_per_line(2);
+    facts.set_halign(gtk4::Align::Start);
     facts.set_margin_top(26);
     let (f1, version) = fact("Version", if a.version.is_empty() { "Not stated" } else { &a.version });
     let (f2, dl) = fact("Download", "…");
     let (f3, disk) = fact("On disk", "…");
     let (f4, _) = fact("Licence", &licence_text(&a.license));
     for f in [&f1, &f2, &f3, &f4] {
-        facts.append(f);
+        facts.insert(f, -1);
+        // Nothing to press here, so the keyboard passes them by.
+        if let Some(cell) = f.parent() {
+            cell.set_focusable(false);
+            cell.add_css_class("al-fact");
+        }
     }
-    body.append(&facts);
+    let fact_block = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    fact_block.append(&facts);
     let dl_note = label("", &["caption", "dim-label"]);
     dl_note.set_xalign(0.0);
     dl_note.set_wrap(true);
     dl_note.set_margin_top(8);
     dl_note.set_visible(false);
-    body.append(&dl_note);
+    fact_block.append(&dl_note);
 
-    let cols = grid(2);
-    cols.set_homogeneous(false);
-    cols.set_column_spacing(40);
-    cols.set_margin_top(18);
     let reach = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    reach.set_hexpand(true);
-    heading(&reach, "What it can reach", "From the app's Flatpak permissions");
+    shelf_heading(&reach, "What it can reach", "From the app's Flatpak permissions");
     let reach_list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let wait = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     let sp = gtk4::Spinner::new();
@@ -1091,10 +1091,9 @@ fn app_page(st: &S, a: &App) {
     wait.append(&label("Asking Flathub…", &["dim-label"]));
     reach_list.append(&wait);
     reach.append(&reach_list);
-    cols.insert(&reach, -1);
 
     let about = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-    heading(&about, "About", "");
+    shelf_heading(&about, "About", "");
     for p in a.description.iter().take(12) {
         match p {
             Para::P(t) => about.append(&label(t, &[])),
@@ -1104,22 +1103,22 @@ fn app_page(st: &S, a: &App) {
     if a.description.is_empty() {
         about.append(&label(&a.summary, &[]));
     }
+    let source = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+    source.set_margin_top(10);
     let src = label(&format!("Source: Flathub, {}. Installs for your account only.", a.id), &["caption", "dim-label"]);
-    src.set_margin_top(8);
-    about.append(&src);
+    source.append(&src);
     if !a.homepage.is_empty() {
         let host = a.homepage.split("//").nth(1).unwrap_or(&a.homepage).trim_end_matches('/').to_string();
         let link = gtk4::LinkButton::with_label(&a.homepage, &host);
         link.set_halign(gtk4::Align::Start);
-        about.append(&link);
+        link.add_css_class("al-link");
+        source.append(&link);
     }
-    cols.insert(&about, -1);
-    body.append(&cols);
+    body.append(&columns::app_columns(&fact_block, &reach, &about, &source));
 
-    let clamp = adw::Clamp::builder().maximum_size(1120).tightening_threshold(900).child(&body).build();
     let sc = gtk4::ScrolledWindow::new();
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
-    sc.set_child(Some(&clamp));
+    sc.set_child(Some(&body));
     add_back(st, &sc, &body);
     st.nav.push(&adw::NavigationPage::new(&sc, &a.name));
     st.split.set_show_content(true);
@@ -1175,10 +1174,10 @@ fn app_page(st: &S, a: &App) {
             i.add_css_class("dim-label");
             row.append(&i);
             let t = label(&r.text, &[]);
-            t.set_hexpand(true);
             row.append(&t);
             if r.wide {
                 let w = label("Broad access", &["al-wide"]);
+                w.set_wrap(false);
                 w.set_valign(gtk4::Align::Start);
                 row.append(&w);
             }
