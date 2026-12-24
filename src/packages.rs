@@ -1,8 +1,9 @@
 //! Unprivileged Archon client. All package decisions are made by the service.
+use crate::catalog::App;
 use gtk4::{gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 use serde_json::Value;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc};
 thread_local! { static ACTIVE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
 const BUS: &str = "org.nizho.Archon1";
 const PATH: &str = "/org/nizho/Archon1";
@@ -296,13 +297,100 @@ fn details(parent: gtk4::Window, package: Package, status: gtk4::Label) {
         dialog.present();
     });
 }
+/// Flathub's catalogue, once the window has read it, and the icon places waiting for it.
+type Slot = (glib::WeakRef<gtk4::Box>, String, String);
+thread_local! { static CATALOG: RefCell<Rc<Vec<App>>> = RefCell::default(); }
+thread_local! { static SLOTS: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) }; }
+
+/// Cards drawn before the catalogue was read get their icons now.
+pub fn set_catalog(apps: Rc<Vec<App>>) {
+    CATALOG.with(|c| *c.borrow_mut() = apps);
+    SLOTS.with(|slots| {
+        for (slot, id, name) in slots.borrow().iter() {
+            if let Some(slot) = slot.upgrade() {
+                fill_icon(&slot, id, name);
+            }
+        }
+    });
+}
+
+#[derive(Debug, PartialEq)]
+enum IconSource {
+    Catalogue(PathBuf),
+    Exported(PathBuf),
+    Theme,
+    Letter,
+}
+
+/// Where an app's icon comes from, by its id only: never guessed from the name.
+fn icon_source(apps: &[App], id: &str, exports: &[PathBuf], themed: impl Fn(&str) -> bool) -> IconSource {
+    if let Some(icon) = crate::find(apps, id).and_then(|a| a.icon.clone()) {
+        return IconSource::Catalogue(icon);
+    }
+    if let Some(icon) = crate::exported_icon(exports, id) {
+        return IconSource::Exported(icon);
+    }
+    if themed(id) {
+        return IconSource::Theme;
+    }
+    IconSource::Letter
+}
+
+/// The first letter of a name, with the vowel signs that belong to it.
+fn tile_letter(name: &str) -> String {
+    use glib::{Unichar, UnicodeType as T};
+    let mut chars = name.chars().skip_while(|c| !c.is_alphanumeric());
+    let Some(first) = chars.next() else {
+        return "?".into();
+    };
+    let marks = chars.take_while(|c| {
+        matches!((*c).unicode_type(), T::SpacingMark | T::NonSpacingMark | T::EnclosingMark)
+    });
+    first.to_uppercase().chain(marks).collect()
+}
+
+fn fill_icon(slot: &gtk4::Box, id: &str, name: &str) {
+    let apps = CATALOG.with(|c| c.borrow().clone());
+    let theme = gtk4::IconTheme::for_display(&slot.display());
+    let image = |image: gtk4::Image| {
+        image.set_pixel_size(52);
+        image.upcast::<gtk4::Widget>()
+    };
+    let icon = match icon_source(&apps, id, &crate::export_dirs(), |id| theme.has_icon(id)) {
+        IconSource::Catalogue(_) => image(crate::app_icon(crate::find(&apps, id), 52)),
+        IconSource::Exported(path) => image(gtk4::Image::from_file(path)),
+        IconSource::Theme => image(gtk4::Image::from_icon_name(id)),
+        IconSource::Letter => {
+            let tile = gtk4::Label::new(Some(&tile_letter(name)));
+            tile.add_css_class("al-tile");
+            tile.set_size_request(52, 52);
+            tile.upcast()
+        }
+    };
+    while let Some(child) = slot.first_child() {
+        slot.remove(&child);
+    }
+    slot.append(&icon);
+}
+
+fn icon_slot(id: &str, name: &str) -> gtk4::Box {
+    let slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    slot.set_size_request(52, 52);
+    slot.set_valign(gtk4::Align::Start);
+    slot.set_halign(gtk4::Align::Start);
+    fill_icon(&slot, id, name);
+    SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        slots.retain(|(old, _, _)| old.upgrade().is_some());
+        slots.push((slot.downgrade(), id.to_string(), name.to_string()));
+    });
+    slot
+}
+
 /// One package as a card like Explore's. The caller puts the button under the text.
 fn package_card(package: &Package) -> (gtk4::Box, gtk4::Box) {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-    let icon = gtk4::Image::from_icon_name("applib-package-symbolic");
-    icon.set_pixel_size(52);
-    icon.set_valign(gtk4::Align::Start);
-    row.append(&icon);
+    row.append(&icon_slot(&package.0, &package.1));
     let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
     col.set_hexpand(true);
     let name = crate::label(&package.1, &["al-name"]);
@@ -759,6 +847,41 @@ pub fn page() -> gtk4::Box {
     });
     watch();
     outer
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+
+    #[test]
+    fn icons_come_from_the_catalogue_then_the_install_then_the_theme() {
+        let exports = std::env::temp_dir().join(format!("applib-icons-{}", std::process::id()));
+        let apps_dir = exports.join("128x128/apps");
+        std::fs::create_dir_all(&apps_dir).unwrap();
+        for id in ["org.example.Both", "org.example.Exported"] {
+            std::fs::write(apps_dir.join(format!("{id}.png")), b"x").unwrap();
+        }
+        let catalogue = PathBuf::from("/catalogue/both.png");
+        let apps = [App { id: "org.example.Both".into(), name: "Both".into(), icon: Some(catalogue.clone()), ..Default::default() }];
+        let dirs = [exports.clone()];
+        let source = |id| icon_source(&apps, id, &dirs, |_| true);
+        assert_eq!(source("org.example.Both"), IconSource::Catalogue(catalogue));
+        assert_eq!(source("org.example.Exported"), IconSource::Exported(apps_dir.join("org.example.Exported.png")));
+        assert_eq!(source("org.example.Themed"), IconSource::Theme);
+        // A name is not an id.
+        assert_eq!(icon_source(&apps, "Both", &dirs, |_| false), IconSource::Letter);
+        std::fs::remove_dir_all(exports).unwrap();
+    }
+
+    #[test]
+    fn the_letter_tile_keeps_the_whole_first_letter() {
+        assert_eq!(tile_letter("vlc"), "V");
+        assert_eq!(tile_letter("  (old) tool"), "O");
+        assert_eq!(tile_letter("\u{bae}\u{bbf}\u{ba9}\u{bcd}"), "\u{bae}\u{bbf}");
+        assert_eq!(tile_letter("\u{ba4}\u{bae}\u{bbf}\u{bb4}\u{bcd}"), "\u{ba4}");
+        assert_eq!(tile_letter("\u{e9}cole"), "\u{c9}");
+        assert_eq!(tile_letter("..."), "?");
+    }
 }
 
 #[cfg(test)]

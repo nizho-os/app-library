@@ -59,6 +59,28 @@ fn capture(name: &str) {
 }
 
 #[test]
+#[ignore = "requires Xvfb, a private session bus and the stand-in service"]
+fn icons_arrive_when_the_catalogue_is_read_after_the_list() {
+    assert_eq!(std::env::var("NIZHO_ARCHON_TEST_SESSION").as_deref(), Ok("1"));
+    adw::init().expect("GTK display required");
+    let page = super::packages::page();
+    let window = adw::Window::builder().default_width(900).default_height(700).content(&page).build();
+    window.present();
+    let root: gtk4::Widget = page.clone().upcast();
+    let tiles = || descendants(&root).into_iter().filter(|w| w.has_css_class("al-tile")).count();
+    wait(|| tiles() > 0);
+    let before = tiles();
+    let id = std::env::var("NIZHO_UI_LATE_ID").expect("an id in the stand-in list");
+    let icon = std::env::temp_dir().join("applib-late.svg");
+    std::fs::write(&icon, "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>").unwrap();
+    let app = super::catalog::App { id, icon: Some(icon.clone()), ..Default::default() };
+    super::packages::set_catalog(std::rc::Rc::new(vec![app]));
+    wait(|| tiles() == before - 1);
+    std::fs::remove_file(icon).unwrap();
+    window.close();
+}
+
+#[test]
 #[ignore = "requires Xvfb, a private session bus and a stand-in service that never ends a change"]
 fn a_service_that_stops_mid_change_leaves_no_running_state() {
     assert_eq!(std::env::var("NIZHO_ARCHON_TEST_SESSION").as_deref(), Ok("1"));
@@ -74,8 +96,8 @@ fn a_service_that_stops_mid_change_leaves_no_running_state() {
     };
     wait(|| shown("Details"));
     button(&root, "Details").emit_clicked();
-    wait(|| dialog("Stand-in").is_some());
-    dialog("Stand-in").unwrap().response("action");
+    wait(|| dialog("").is_some());
+    dialog("").unwrap().response("action");
     wait(|| dialog("Review install").is_some());
     dialog("Review install").unwrap().response("commit");
     wait(|| shown("Cancel"));

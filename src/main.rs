@@ -57,6 +57,8 @@ const CSS: &str = "
 .al-card:hover { background-color: alpha(@card_fg_color, 0.04); }
 /* A card that only holds a button does not light up itself. */
 .al-card.al-still:hover { background-color: @bg_overlay; }
+/* Stands in for an app without an icon. */
+.al-tile { background-color: @border_ui; color: @text_hi; border-radius: 10px; font-size: 24px; font-weight: 600; }
 .al-card label { color: @card_fg_color; }
 /* libadwaita fades dim text; a solid grey keeps it at 4.5:1 or more in both looks. */
 label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
@@ -447,6 +449,8 @@ async fn start(st: &S) {
         Ok(Ok(apps)) => {
             *st.apps.borrow_mut() = Rc::new(apps);
             *st.load.borrow_mut() = Load::Ready;
+            #[cfg(feature = "archon")]
+            packages::set_catalog(st.apps.borrow().clone());
         }
         Ok(Err(e)) => *st.load.borrow_mut() = Load::Failed(e),
         Err(_) => *st.load.borrow_mut() = Load::Failed("Reading Flathub's list failed.".into()),
@@ -1510,17 +1514,31 @@ fn launch(id: &str) {
 
 // ── Installed & updates ──────────────────────────────────────────────────────
 
-fn installed_icon(st: &S, id: &str) -> gtk4::Image {
+/// Where installed Flatpak apps put their icons, the user's first.
+fn export_dirs() -> [PathBuf; 2] {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    for base in [home.join(".local/share/flatpak/exports/share/icons/hicolor"), PathBuf::from("/var/lib/flatpak/exports/share/icons/hicolor")] {
-        for (dir, ext) in [("128x128", "png"), ("scalable", "svg"), ("256x256", "png"), ("64x64", "png")] {
-            let p = base.join(dir).join("apps").join(format!("{id}.{ext}"));
-            if p.is_file() {
-                let i = gtk4::Image::from_file(p);
-                i.set_pixel_size(40);
-                return i;
-            }
-        }
+    [home.join(".local/share/flatpak/exports/share/icons/hicolor"), PathBuf::from("/var/lib/flatpak/exports/share/icons/hicolor")]
+}
+
+fn exported_icon(bases: &[PathBuf], id: &str) -> Option<PathBuf> {
+    // An id is one file name, never a path.
+    if id.contains('/') {
+        return None;
+    }
+    bases
+        .iter()
+        .flat_map(|base| {
+            [("128x128", "png"), ("scalable", "svg"), ("256x256", "png"), ("64x64", "png")]
+                .map(|(dir, ext)| base.join(dir).join("apps").join(format!("{id}.{ext}")))
+        })
+        .find(|p| p.is_file())
+}
+
+fn installed_icon(st: &S, id: &str) -> gtk4::Image {
+    if let Some(p) = exported_icon(&export_dirs(), id) {
+        let i = gtk4::Image::from_file(p);
+        i.set_pixel_size(40);
+        return i;
     }
     let apps = st.apps.borrow().clone();
     app_icon(find(&apps, id), 40)
