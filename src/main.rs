@@ -64,7 +64,7 @@ label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
 .al-h1 { font-size: 26px; font-weight: 600; }
 .al-h2 { font-size: 15px; font-weight: 600; }
 .al-all { min-height: 0; padding: 2px 8px; }
-.al-back { margin-left: -8px; margin-bottom: 8px; }
+.al-back { margin-left: -8px; }
 .al-sub { font-size: 14px; }
 .al-fact-k { font-size: 12px; }
 .al-fact-v { font-size: 15px; font-weight: 600; }
@@ -112,6 +112,8 @@ struct St {
     update_error: RefCell<Option<String>>,
     load: RefCell<Load>,
     current: Cell<usize>,
+    /// What was chosen in the sidebar before "System apps", to choose again on the way back.
+    before_system: Cell<usize>,
 }
 
 type S = Rc<St>;
@@ -270,7 +272,27 @@ fn build_ui(app: &adw::Application) {
         update_error: RefCell::new(None),
         load: RefCell::new(Load::Loading),
         current: Cell::new(0),
+        before_system: Cell::new(0),
     });
+    #[cfg(feature = "archon")]
+    {
+        let weak = Rc::downgrade(&st);
+        st.nav.connect_popped(move |_, page| {
+            if page.tag().as_deref() != Some("system") {
+                return;
+            }
+            let Some(st) = weak.upgrade() else { return };
+            let before = st.before_system.get();
+            st.current.set(before);
+            st.bottom_list.unselect_all();
+            st.top_list.unselect_all();
+            if before == INSTALLED {
+                st.bottom_list.select_row(st.bottom_list.row_at_index(0).as_ref());
+            } else {
+                st.top_list.select_row(st.top_list.row_at_index(before.min(SECTIONS.len() - 1) as i32).as_ref());
+            }
+        });
+    }
 
     {
         let st = st.clone();
@@ -541,9 +563,8 @@ fn scaffold(title: &str, sub: &str, wide: bool) -> (gtk4::ScrolledWindow, gtk4::
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     body.set_margin_top(28);
     body.set_margin_bottom(40);
-    let side = if wide { 40 } else { 36 };
-    body.set_margin_start(side);
-    body.set_margin_end(side);
+    body.set_margin_start(40);
+    body.set_margin_end(40);
     body.append(&label(title, &["al-h1"]));
     if !sub.is_empty() {
         let s = label(sub, &["al-sub", "dim-label"]);
@@ -678,20 +699,104 @@ fn find<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
 }
 
 fn show(st: &S, idx: usize) {
+    #[cfg(feature = "archon")]
+    if idx == SYSTEM {
+        show_system(st);
+        return;
+    }
     st.current.set(idx);
     st.nav.replace(&[]);
     show_section_page(st, idx);
     st.split.set_show_content(true);
 }
 
-fn show_section_page(st: &S, idx: usize) {
-    #[cfg(feature = "archon")]
-    if idx == SYSTEM {
-        let (sc, body) = scaffold("System apps", "Apps installed for every account. Archon, Nizho's system package service, makes every change.", false);
-        body.append(&packages::page());
-        st.nav.push(&adw::NavigationPage::new(&sc, "System apps"));
+/// "System apps" goes on top of the page it was opened from, so that going back finds that
+/// page as it was left.
+#[cfg(feature = "archon")]
+fn show_system(st: &S) {
+    st.split.set_show_content(true);
+    if st.nav.visible_page().is_some_and(|p| p.tag().as_deref() == Some("system")) {
+        st.current.set(SYSTEM);
         return;
     }
+    if st.nav.visible_page().is_none() {
+        show_section_page(st, 0);
+        st.current.set(0);
+    }
+    let before = st.current.get();
+    st.before_system.set(if before == SYSTEM { 0 } else { before });
+    st.current.set(SYSTEM);
+    let (sc, body) = scaffold("System apps", "Apps installed for every account. Archon, Nizho's system package service, makes every change.", false);
+    body.append(&packages::page());
+    let back = add_back(st, &sc, &body);
+    let page = adw::NavigationPage::new(&sc, "System apps");
+    page.set_tag(Some("system"));
+    // The sidebar row holds the focus, where Escape and Alt+Left don't reach the page.
+    if let Some(back) = back {
+        page.connect_shown(move |_| {
+            back.grab_focus();
+        });
+    }
+    st.nav.push(&page);
+}
+
+/// A way back to the page under this one, at the top left of the window's content: the header
+/// bar is outside the page stack and has none. Call before the new page is pushed. Escape and
+/// Alt+Left do the same, from libadwaita.
+fn add_back(st: &S, sc: &gtk4::ScrolledWindow, body: &gtk4::Box) -> Option<gtk4::Button> {
+    let under = st.nav.visible_page()?;
+    let view = sc.child().and_downcast::<gtk4::Viewport>()?;
+    let content = view.child()?;
+    keep_scroll(&under);
+    let back = gtk4::Button::new();
+    let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+    text.append(&ic("caret-left"));
+    let name = gtk4::Label::new(Some(&under.title()));
+    name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    name.set_max_width_chars(40);
+    text.append(&name);
+    back.set_child(Some(&text));
+    back.set_halign(gtk4::Align::Start);
+    back.set_margin_top(28);
+    back.set_margin_start(40);
+    back.set_margin_bottom(16);
+    for c in ["flat", "al-all", "al-back"] {
+        back.add_css_class(c);
+    }
+    let nav = st.nav.clone();
+    back.connect_clicked(move |_| {
+        nav.pop();
+    });
+    body.set_margin_top(0);
+    view.set_child(None::<&gtk4::Widget>);
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    page.append(&back);
+    page.append(&content);
+    sc.set_child(Some(&page));
+    Some(back)
+}
+
+/// Puts `page` back where it was scrolled to when it is next shown. Without this, coming back
+/// moves to whichever card libadwaita gives the focus to.
+fn keep_scroll(page: &adw::NavigationPage) {
+    let Some(sc) = page.child().and_downcast::<gtk4::ScrolledWindow>() else { return };
+    let adjustment = sc.vadjustment();
+    let value = adjustment.value();
+    let once = Rc::new(RefCell::new(None));
+    let handler = {
+        let once = once.clone();
+        page.connect_shown(move |page| {
+            if let Some(id) = once.take() {
+                page.disconnect(id);
+            }
+            let adjustment = adjustment.clone();
+            glib::idle_add_local_once(move || adjustment.set_value(value));
+        })
+    };
+    once.replace(Some(handler));
+}
+
+fn show_section_page(st: &S, idx: usize) {
     let page = if idx == INSTALLED {
         installed_page(st)
     } else if idx == 0 || idx >= SECTIONS.len() {
@@ -803,21 +908,7 @@ fn picks_page(st: &S) {
     let g = picks_grid(st, 0, None);
     g.set_margin_top(22);
     body.append(&g);
-    // The header bar is outside the page stack and has no way back of its own.
-    let back = gtk4::Button::new();
-    let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    text.append(&ic("caret-left"));
-    text.append(&gtk4::Label::new(Some("Explore")));
-    back.set_child(Some(&text));
-    back.set_halign(gtk4::Align::Start);
-    for c in ["flat", "al-all", "al-back"] {
-        back.add_css_class(c);
-    }
-    let nav = st.nav.clone();
-    back.connect_clicked(move |_| {
-        nav.pop();
-    });
-    body.prepend(&back);
+    add_back(st, &sc, &body);
     st.nav.push(&adw::NavigationPage::new(&sc, "Picked by Nizho"));
 }
 
@@ -945,8 +1036,8 @@ fn app_page(st: &S, a: &App) {
     let body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     body.set_margin_top(28);
     body.set_margin_bottom(40);
-    body.set_margin_start(36);
-    body.set_margin_end(36);
+    body.set_margin_start(40);
+    body.set_margin_end(40);
 
     let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 22);
     top.append(&app_icon(Some(a), 96));
@@ -1029,6 +1120,7 @@ fn app_page(st: &S, a: &App) {
     let sc = gtk4::ScrolledWindow::new();
     sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
     sc.set_child(Some(&clamp));
+    add_back(st, &sc, &body);
     st.nav.push(&adw::NavigationPage::new(&sc, &a.name));
     st.split.set_show_content(true);
 
