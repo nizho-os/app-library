@@ -72,7 +72,7 @@ window.messagedialog .response-area button, window.messagedialog .response-area 
 label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
 .al-name { font-weight: 600; font-size: 15px; }
 .al-dev { font-size: 13px; }
-.al-sum { font-size: 13.5px; }
+.al-sum { font-size: 13.8px; }
 .al-verified { color: @accent; }
 .al-h1 { font-size: 26px; font-weight: 600; }
 .al-h2 { font-size: 15px; font-weight: 600; }
