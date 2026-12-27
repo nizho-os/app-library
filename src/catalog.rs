@@ -124,7 +124,8 @@ pub fn load(dir: &Path) -> Result<Vec<App>, String> {
     let xml = std::fs::read_to_string(dir.join("appstream.xml")).map_err(|e| e.to_string())?;
     let mut apps = parse(&xml)?;
     for a in &mut apps {
-        if let Some(name) = a.icon.take() {
+        // A bare file name: one with a folder in it could lead to any file on the computer.
+        if let Some(name) = a.icon.take().filter(|n| n.file_name() == Some(n.as_os_str())) {
             a.icon = ["128x128", "64x64"]
                 .iter()
                 .map(|s| dir.join("icons").join(s).join(&name))
@@ -422,6 +423,26 @@ mod tests {
         assert_eq!(slots(|p| p.row), (1..=10).collect::<Vec<_>>());
         assert_eq!(slots(|p| p.first), (1..=9).collect::<Vec<_>>());
         assert!(picks.iter().all(|p| p.place.first.is_none() || !p.place.short.is_empty()));
+    }
+
+    #[test]
+    fn an_icon_is_only_taken_from_the_list_s_own_folder() {
+        let dir = std::env::temp_dir().join(format!("applib-icons-{}", std::process::id()));
+        let icons = dir.join("icons/128x128");
+        std::fs::create_dir_all(&icons).unwrap();
+        for file in [dir.join("other.png"), icons.join("own.png")] {
+            std::fs::write(file, "").unwrap();
+        }
+        let with = |name: &str| {
+            let xml = XML.replace("height=\"128\">org.signal.Signal.png", &format!("height=\"128\">{name}"));
+            std::fs::write(dir.join("appstream.xml"), xml).unwrap();
+            load(&dir).unwrap().into_iter().find(|a| a.id == "org.signal.Signal").unwrap().icon
+        };
+        assert_eq!(with("own.png"), Some(icons.join("own.png")));
+        let whole = dir.join("other.png").display().to_string();
+        let got = [with("../../other.png"), with(&whole), with("../128x128/own.png"), with("..")];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got, [None, None, None, None]);
     }
 
     #[test]
