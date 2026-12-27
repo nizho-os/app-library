@@ -109,3 +109,90 @@ mod tests {
         assert_eq!(h, 400);
     }
 }
+
+/// Width and left edge of column `i` of `n` in a row `width` wide.
+fn even(width: i32, n: i32, gap: i32, i: i32) -> (i32, i32) {
+    let w = (width - gap * (n - 1)).max(0) / n.max(1);
+    (i * (w + gap), w)
+}
+
+mod row {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct Even {
+        pub gap: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Even {
+        const NAME: &'static str = "NizhoEvenRowLayout";
+        type Type = super::Even;
+        type ParentType = gtk4::LayoutManager;
+    }
+
+    impl ObjectImpl for Even {}
+
+    impl LayoutManagerImpl for Even {
+        fn request_mode(&self, _widget: &Widget) -> SizeRequestMode {
+            SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, widget: &Widget, orientation: Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let all = children(widget);
+            let (n, gap) = (all.len() as i32, self.gap.get());
+            if n == 0 {
+                return (0, 0, -1, -1);
+            }
+            if orientation == Orientation::Horizontal {
+                let (min, natural) = all
+                    .iter()
+                    .map(|c| c.measure(orientation, -1))
+                    .fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)));
+                return (min * n + gap * (n - 1), natural * n + gap * (n - 1), -1, -1);
+            }
+            let wide = if for_size < 0 { -1 } else { even(for_size, n, gap, 0).1 };
+            let (min, natural) =
+                all.iter().map(|c| c.measure(orientation, wide)).fold((0, 0), |a, m| (a.0.max(m.0), a.1.max(m.1)));
+            (min, natural, -1, -1)
+        }
+
+        fn allocate(&self, widget: &Widget, width: i32, height: i32, _baseline: i32) {
+            let all = children(widget);
+            let mirrored = widget.direction() == gtk4::TextDirection::Rtl;
+            for (i, c) in all.iter().enumerate() {
+                let (x, w) = even(width, all.len() as i32, self.gap.get(), i as i32);
+                let x = if mirrored { width - x - w } else { x };
+                c.size_allocate(&gtk4::Allocation::new(x, 0, w, height), -1);
+            }
+        }
+    }
+
+    fn children(widget: &Widget) -> Vec<Widget> {
+        std::iter::successors(widget.first_child(), |c| c.next_sibling()).filter(|c| c.should_layout()).collect()
+    }
+}
+
+glib::wrapper! {
+    /// The layout of a row of equal columns, each a whole number of pixels wide.
+    pub struct Even(ObjectSubclass<row::Even>) @extends gtk4::LayoutManager;
+}
+
+impl Even {
+    pub fn new(gap: i32) -> Even {
+        let layout: Even = glib::Object::new();
+        layout.imp().gap.set(gap);
+        layout
+    }
+}
+
+#[cfg(test)]
+mod even_tests {
+    #[test]
+    fn columns_are_equal_whole_pixels() {
+        // 956 wide: three cards with 24 between, and seven logos with none.
+        assert_eq!([0, 1, 2].map(|i| super::even(956, 3, 24, i)), [(0, 302), (326, 302), (652, 302)]);
+        assert_eq!(super::even(956, 7, 0, 6), (816, 136));
+    }
+}

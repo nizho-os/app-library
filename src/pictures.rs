@@ -238,6 +238,15 @@ impl Default for Loader {
 }
 
 impl Loader {
+    /// What came of an address in this run: a picture, none, or `None` where it was not asked for
+    /// or is still on its way.
+    pub fn known(&self, url: &str) -> Option<Option<Art>> {
+        match self.map.borrow().get(url)? {
+            State::Pending(_) => None,
+            State::Done(art) => Some(art.clone()),
+        }
+    }
+
     /// Calls `then` with the picture, at once if it is known. A `then` whose widgets are gone
     /// must do nothing; the download still ends by itself and is stored.
     pub fn get(&self, url: &str, then: impl Fn(Option<&Art>) + 'static) {

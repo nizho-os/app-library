@@ -1,6 +1,7 @@
 //! App Library: find and install apps from Flathub, after seeing what each one can reach.
-//! Everything shown comes from Flathub's own catalogue and from `flatpak` itself; installs
-//! go through `nizho install`, for the user's account only.
+//! What is shown about apps comes from Flathub's own catalogue and from `flatpak` itself,
+//! apart from the pictures the first page brings with it; installs go through `nizho install`,
+//! for the user's account only.
 
 mod app;
 mod art;
@@ -8,6 +9,7 @@ mod art;
 mod archon;
 mod catalog;
 mod columns;
+mod explore;
 mod grid;
 #[cfg(feature = "archon")]
 mod packages;
@@ -127,6 +129,13 @@ struct St {
     current: Cell<usize>,
     /// What was chosen in the sidebar before "System apps", to choose again on the way back.
     before_system: Cell<usize>,
+    pictures: pictures::Loader,
+    /// The window's width class, for Explore.
+    size: Cell<explore::Size>,
+    /// Set by a first-opening Explore: brings that page up to date without moving anything.
+    on_list: RefCell<Option<Rc<dyn Fn()>>>,
+    /// When the list on screen was written, in Unix seconds.
+    list_written: Cell<Option<i64>>,
 }
 
 type S = Rc<St>;
@@ -204,6 +213,7 @@ fn build_ui(app: &adw::Application) {
         let p = gtk4::CssProvider::new();
         p.load_from_data(CSS);
         gtk4::style_context_add_provider_for_display(&display, &p, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        explore::style(&display);
     }
 
     let window = adw::ApplicationWindow::builder()
@@ -216,6 +226,7 @@ fn build_ui(app: &adw::Application) {
     // Sidebar
     let top_list = gtk4::ListBox::new();
     top_list.add_css_class("navigation-sidebar");
+    top_list.add_css_class("al-side");
     for (title, icon, _) in SECTIONS {
         top_list.append(&nav_row(icon, title, None));
     }
@@ -224,10 +235,11 @@ fn build_ui(app: &adw::Application) {
     badge.set_visible(false);
     let bottom_list = gtk4::ListBox::new();
     bottom_list.add_css_class("navigation-sidebar");
+    bottom_list.add_css_class("al-side");
     bottom_list.append(&nav_row("download-simple", "Installed & updates", Some(&badge)));
     #[cfg(feature = "archon")]
     {
-        let r = nav_row("package", "System apps", None);
+        let r = nav_row("cpu", "System apps", None);
         r.set_widget_name("system");
         bottom_list.append(&r);
     }
@@ -240,33 +252,59 @@ fn build_ui(app: &adw::Application) {
     spacer.set_vexpand(true);
     side_box.append(&spacer);
     side_box.append(&bottom_list);
-    side_box.set_margin_bottom(8);
+    side_box.set_margin_bottom(16);
     let side_tb = adw::ToolbarView::new();
-    side_tb.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("App Library", "")).build());
+    let side_bar = adw::HeaderBar::builder().title_widget(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)).build();
+    let side_title = label("App Library", &["al-side-title"]);
+    side_title.set_wrap(false);
+    side_title.set_margin_start(18);
+    side_bar.pack_start(&side_title);
+    side_bar.add_css_class("al-top");
+    top_list.set_margin_top(4);
+    side_tb.add_top_bar(&side_bar);
+    side_tb.add_css_class("al-side-pane");
     side_tb.set_content(Some(&side_box));
     let side_page = adw::NavigationPage::new(&side_tb, "App Library");
 
     // Content
     let search = gtk4::SearchEntry::new();
-    search.set_placeholder_text(Some("Search apps"));
+    search.set_placeholder_text(Some("Search Flathub"));
     search.set_width_request(420);
+    search.set_height_request(36);
+    search.set_valign(gtk4::Align::Center);
+    search.add_css_class("al-search");
     let nav = adw::NavigationView::new();
     let content_tb = adw::ToolbarView::new();
-    content_tb.add_top_bar(&adw::HeaderBar::builder().title_widget(&search).show_back_button(true).build());
+    let top_bar = adw::HeaderBar::builder().title_widget(&search).show_back_button(true).build();
+    top_bar.add_css_class("al-top");
+    content_tb.add_top_bar(&top_bar);
+    content_tb.add_css_class("al-main");
     content_tb.set_content(Some(&nav));
     let content_page = adw::NavigationPage::new(&content_tb, "Apps");
 
     let split = adw::NavigationSplitView::new();
     split.set_sidebar(Some(&side_page));
     split.set_content(Some(&content_page));
-    split.set_min_sidebar_width(220.0);
-    split.set_max_sidebar_width(260.0);
+    split.set_max_sidebar_width(228.0);
+    split.set_min_sidebar_width(228.0);
     window.set_content(Some(&split));
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
-    bp.add_setter(&split, "collapsed", Some(&true.to_value()));
-    // A fixed search width would stop the window, and clip the page, below about 520 px.
-    bp.add_setter(&search, "width-request", Some(&(-1).to_value()));
-    window.add_breakpoint(bp);
+    // Only the last matching breakpoint applies, so each one sets all it needs.
+    let breakpoint = |condition: &str| {
+        let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse(condition).unwrap());
+        window.add_breakpoint(bp.clone());
+        bp
+    };
+    let big = breakpoint("min-width: 1601px");
+    big.add_setter(&split, "max-sidebar-width", Some(&260.0.to_value()));
+    big.add_setter(&split, "min-sidebar-width", Some(&260.0.to_value()));
+    let narrow = breakpoint("max-width: 999px");
+    let collapsed = breakpoint("max-width: 760sp");
+    let tiny = breakpoint("max-width: 699px");
+    for bp in [&collapsed, &tiny] {
+        bp.add_setter(&split, "collapsed", Some(&true.to_value()));
+        // A fixed search width would stop the window, and clip the page, below about 520 px.
+        bp.add_setter(&search, "width-request", Some(&(-1).to_value()));
+    }
 
     let st: S = Rc::new(St {
         window: window.clone(),
@@ -286,7 +324,27 @@ fn build_ui(app: &adw::Application) {
         load: RefCell::new(Load::Loading),
         current: Cell::new(0),
         before_system: Cell::new(0),
+        pictures: pictures::Loader::default(),
+        size: Cell::new(explore::Size::default()),
+        on_list: RefCell::new(None),
+        list_written: Cell::new(None),
     });
+    {
+        let weak = Rc::downgrade(&st);
+        window.connect_current_breakpoint_notify(move |w| {
+            let Some(st) = weak.upgrade() else { return };
+            let at = w.current_breakpoint();
+            let size = match at {
+                Some(b) if b == big => explore::Size::Big,
+                Some(b) if b == narrow || b == collapsed => explore::Size::Narrow,
+                Some(b) if b == tiny => explore::Size::Tiny,
+                _ => explore::Size::Small,
+            };
+            if st.size.replace(size) != size {
+                glib::idle_add_local_once(move || resize_explore(&st));
+            }
+        });
+    }
     #[cfg(feature = "archon")]
     {
         let weak = Rc::downgrade(&st);
@@ -353,10 +411,29 @@ fn build_ui(app: &adw::Application) {
             }
         });
     }
+    // Tabbing or arrowing through the sidebar moves its highlight along without opening
+    // anything. When the keyboard leaves, the highlight goes back to the page that shows.
+    let through = gtk4::EventControllerFocus::new();
+    {
+        let st = st.clone();
+        through.connect_leave(move |_| {
+            if st.search.text().trim().is_empty() {
+                mark_current(&st);
+            }
+        });
+    }
+    side_box.add_controller(through);
     let esc = gtk4::EventControllerKey::new();
     {
         let st = st.clone();
+        let window = window.downgrade();
         esc.connect_key_pressed(move |_, k, _, m| {
+            // Nothing is focused on opening; the first Tab starts at the search field.
+            let none = window.upgrade().is_some_and(|w| gtk4::prelude::GtkWindowExt::focus(&w).is_none());
+            if k == gtk4::gdk::Key::Tab && m.is_empty() && none && st.search.is_sensitive() {
+                st.search.grab_focus();
+                return glib::Propagation::Stop;
+            }
             if k == gtk4::gdk::Key::f && m.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
                 st.search.grab_focus();
                 return glib::Propagation::Stop;
@@ -370,17 +447,79 @@ fn build_ui(app: &adw::Application) {
     show(&st, 0);
     window.present();
     crate::theme::preview_shot(&window);
+    // Nothing is picked out on opening. Ctrl+F goes to the search field.
+    gtk4::prelude::GtkWindowExt::set_focus(&window, gtk4::Widget::NONE);
+    if catalog::locate().is_none() {
+        list_waiting(&st, true);
+    }
 
     STATE.with(|s| *s.borrow_mut() = Some(st.clone()));
     let st2 = st.clone();
     glib::spawn_future_local(async move { start(&st2).await });
 }
 
+/// Explore again, for a new window width; whatever is open over it stays.
+fn resize_explore(st: &S) {
+    let stack = st.nav.navigation_stack();
+    let pages: Vec<adw::NavigationPage> = (0..stack.n_items()).filter_map(|i| stack.item(i).and_downcast()).collect();
+    if pages.first().and_then(|p| p.tag()).as_deref() != Some("explore") {
+        return;
+    }
+    let mut pages = pages;
+    pages[0] = explore::page(st);
+    st.nav.replace(&pages);
+}
+
+/// Without Flathub's list, search and the categories have nothing to show.
+fn list_waiting(st: &S, waiting: bool) {
+    st.search.set_sensitive(!waiting);
+    for i in 1..SECTIONS.len() {
+        if let Some(row) = st.top_list.row_at_index(i as i32) {
+            row.set_sensitive(!waiting);
+        }
+    }
+}
+
+/// The list arrived, or could not be had. A first-opening Explore is changed where it stands.
+fn list_changed(st: &S) {
+    if matches!(*st.load.borrow(), Load::Ready) {
+        list_waiting(st, false);
+    }
+    let first = st.on_list.borrow().clone();
+    match first {
+        Some(update) if st.current.get() == 0 && st.search.text().is_empty() => update(),
+        _ => refresh_page(st),
+    }
+}
+
+fn try_again(st: &S) {
+    *st.load.borrow_mut() = Load::Loading;
+    list_changed(st);
+    let st = st.clone();
+    glib::spawn_future_local(async move { start(&st).await });
+}
+
+/// Highlights the sidebar row of the section that shows.
+fn mark_current(st: &S) {
+    let now = st.current.get();
+    #[cfg(feature = "archon")]
+    let system = now == SYSTEM;
+    #[cfg(not(feature = "archon"))]
+    let system = false;
+    st.top_list.unselect_all();
+    st.bottom_list.unselect_all();
+    if now == INSTALLED || system {
+        st.bottom_list.select_row(st.bottom_list.row_at_index(i32::from(system)).as_ref());
+    } else {
+        st.top_list.select_row(st.top_list.row_at_index(now.min(SECTIONS.len() - 1) as i32).as_ref());
+    }
+}
+
 fn nav_row(icon: &str, title: &str, badge: Option<&gtk4::Label>) -> gtk4::ListBoxRow {
     let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    b.set_margin_top(4);
-    b.set_margin_bottom(4);
-    b.append(&ic(icon));
+    let i = ic(icon);
+    i.set_pixel_size(18);
+    b.append(&i);
     let l = gtk4::Label::new(Some(title));
     l.set_xalign(0.0);
     l.set_hexpand(true);
@@ -422,48 +561,72 @@ fn offline() -> bool {
     std::env::var_os("NIZHO_APPLIB_OFFLINE").is_some()
 }
 
+/// Fetches the user's copy of Flathub's list with `flatpak`; on failure, its last line.
+async fn update_list() -> Result<(), String> {
+    let source = if std::path::Path::new(REMOTE_FILE).is_file() { REMOTE_FILE } else { REMOTE_URL };
+    let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", source]).await;
+    if !ok {
+        return Err(last_line(&err));
+    }
+    let (ok, _, err) = run(&["flatpak", "update", "--user", "--appstream", "flathub"]).await;
+    if ok { Ok(()) } else { Err(last_line(&err)) }
+}
+
+/// Reads the list on this computer. A list that cannot be read leaves the one in use.
+async fn read_list(st: &S) {
+    let Some((dir, scope)) = catalog::locate() else {
+        *st.load.borrow_mut() = Load::Failed("Flathub's list isn't on this computer yet.".into());
+        return;
+    };
+    st.scope.set(scope);
+    let written = std::fs::metadata(dir.join("appstream.xml"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    let failed = match gio::spawn_blocking(move || catalog::load(&dir)).await {
+        Ok(Ok(apps)) => {
+            *st.apps.borrow_mut() = Rc::new(apps);
+            st.list_written.set(written);
+            *st.load.borrow_mut() = Load::Ready;
+            #[cfg(feature = "archon")]
+            packages::set_catalog(st.apps.borrow().clone());
+            return;
+        }
+        Ok(Err(e)) => e,
+        Err(_) => "Reading Flathub's list failed.".into(),
+    };
+    if st.apps.borrow().is_empty() {
+        *st.load.borrow_mut() = Load::Failed(failed);
+    }
+}
+
+/// Shows the list this computer has at once, then fetches a newer one behind it (at most once
+/// a day). Without one, fetches it first.
 async fn start(st: &S) {
-    // Get or refresh the user's copy of Flathub's list (at most once a day).
-    if !offline() {
-        let file = catalog::user_dir().join("appstream.xml");
-        let stale = std::fs::metadata(&file)
+    let stale = !offline()
+        && std::fs::metadata(catalog::user_dir().join("appstream.xml"))
             .and_then(|m| m.modified())
             .map(|t| t.elapsed().map(|d| d.as_secs() > 86400).unwrap_or(true))
             .unwrap_or(true);
-        if stale {
-            let source = if std::path::Path::new(REMOTE_FILE).is_file() { REMOTE_FILE } else { REMOTE_URL };
-            let (ok, _, err) = run(&["flatpak", "remote-add", "--user", "--if-not-exists", "flathub", source]).await;
-            let (ok2, _, err2) = if ok {
-                run(&["flatpak", "update", "--user", "--appstream", "flathub"]).await
-            } else {
-                (false, String::new(), err)
-            };
-            if !ok2 && catalog::locate().is_none() {
-                *st.load.borrow_mut() = Load::Failed(last_line(&err2));
-                refresh_page(st);
+    let had = catalog::locate().is_some();
+    if !had && stale {
+        if let Err(why) = update_list().await {
+            if catalog::locate().is_none() {
+                *st.load.borrow_mut() = Load::Failed(why);
+                list_changed(st);
                 return;
             }
         }
     }
-    let Some((dir, scope)) = catalog::locate() else {
-        *st.load.borrow_mut() = Load::Failed("Flathub's list isn't on this computer yet.".into());
-        refresh_page(st);
-        return;
-    };
-    st.scope.set(scope);
-    match gio::spawn_blocking(move || catalog::load(&dir)).await {
-        Ok(Ok(apps)) => {
-            *st.apps.borrow_mut() = Rc::new(apps);
-            *st.load.borrow_mut() = Load::Ready;
-            #[cfg(feature = "archon")]
-            packages::set_catalog(st.apps.borrow().clone());
-        }
-        Ok(Err(e)) => *st.load.borrow_mut() = Load::Failed(e),
-        Err(_) => *st.load.borrow_mut() = Load::Failed("Reading Flathub's list failed.".into()),
-    }
+    read_list(st).await;
     refresh_installed(st).await;
     open_pending(st);
-    refresh_page(st);
+    list_changed(st);
+    // The page on screen keeps what it shows; the next one opened has the newer list.
+    if had && stale && update_list().await.is_ok() {
+        read_list(st).await;
+    }
     check_updates(st).await;
 }
 
@@ -805,7 +968,7 @@ fn show_section_page(st: &S, idx: usize) {
     let page = if idx == INSTALLED {
         installed_page(st)
     } else if idx == 0 || idx >= SECTIONS.len() {
-        explore_page(st)
+        explore::page(st)
     } else {
         category_page(st, idx)
     };
@@ -846,59 +1009,11 @@ fn status_block(st: &S, body: &gtk4::Box) -> bool {
     }
 }
 
-fn explore_page(st: &S) -> adw::NavigationPage {
-    let (sc, body) = scaffold("Explore", "Apps from Flathub. Before you install one, its page shows what it can reach.", true);
-    let ready = status_block(st, &body);
+fn picks_grid(st: &S) -> gtk4::Box {
     let apps = st.apps.borrow().clone();
-    if !st.picks.is_empty() {
-        let h = shelf_heading(&body, "Picked by Nizho", "A selection, not an audit");
-        let all = gtk4::Button::new();
-        let text = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-        text.append(&gtk4::Label::new(Some(&format!("Show all {}", st.picks.len()))));
-        text.append(&ic("caret-right"));
-        all.set_child(Some(&text));
-        all.add_css_class("flat");
-        all.add_css_class("al-all");
-        all.set_valign(gtk4::Align::Center);
-        all.set_visible(false);
-        {
-            let st = st.clone();
-            all.connect_clicked(move |_| picks_page(&st));
-        }
-        h.append(&all);
-        // Offered only while three rows do not hold every pick.
-        let total = st.picks.len();
-        let offer = move |cols: usize| all.set_visible(total > cols * ROWS as usize);
-        body.append(&picks_grid(st, ROWS, Some(Rc::new(offer))));
-    }
-    if ready {
-        let picked: Vec<String> = st.picks.iter().map(|p| p.id.to_lowercase()).collect();
-        let mut recent: Vec<&App> = apps
-            .iter()
-            .filter(|a| a.verified && a.icon.is_some() && a.released > 0 && !picked.contains(&a.id.to_lowercase()))
-            .collect();
-        recent.sort_by_key(|a| -a.released);
-        shelf_heading(&body, "New releases on Flathub", "From verified publishers, newest first");
-        let g = grid::card_grid(ROWS, None);
-        // Enough for three rows of twelve.
-        for a in recent.into_iter().take(36) {
-            g.append(&card(st, Some(a), &a.name, &a.summary, &a.id, 2));
-        }
-        body.append(&g);
-    }
-    adw::NavigationPage::new(&sc, "Explore")
-}
-
-/// Rows of each shelf on Explore.
-const ROWS: i32 = 3;
-
-fn picks_grid(st: &S, rows: i32, on_columns: Option<Rc<dyn Fn(usize)>>) -> gtk4::Box {
-    let apps = st.apps.borrow().clone();
-    let g = grid::card_grid(rows, on_columns);
+    let g = grid::card_grid(0, None);
     for p in &st.picks {
-        // Explore shows the first sentence of Nizho's line; "Show all" shows the whole of it.
-        let (about, lines) = if rows == 0 { (p.about.clone(), 5) } else { (first_sentence(&p.about), 2) };
-        g.append(&card(st, find(&apps, &p.id), &p.name, &about, &p.id, lines));
+        g.append(&card(st, find(&apps, &p.id), &p.name, &p.about, &p.id, 5));
     }
     g
 }
@@ -910,7 +1025,10 @@ fn first_sentence(text: &str) -> String {
 /// Every one of Nizho's picks, reached from Explore.
 fn picks_page(st: &S) {
     let (sc, body) = scaffold("Picked by Nizho", "A selection, not an audit.", true);
-    let g = picks_grid(st, 0, None);
+    let what = label("Apps from Flathub. Before you install one, its page shows what it can reach.", &["al-sub", "dim-label"]);
+    what.set_margin_top(6);
+    body.append(&what);
+    let g = picks_grid(st);
     g.set_margin_top(22);
     // 21 picks in seven columns would leave half a large screen empty.
     grid::max_columns(&g, 5);
