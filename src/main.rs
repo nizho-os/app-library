@@ -15,6 +15,8 @@ mod grid;
 mod packages;
 #[cfg(all(test, feature = "archon"))]
 mod packages_tests;
+#[cfg(test)]
+mod keyboard_tests;
 mod perms;
 mod pictures;
 mod request;
@@ -352,10 +354,22 @@ fn build_ui(app: &adw::Application) {
         search.connect_search_changed(move |e| {
             let q = e.text().trim().to_string();
             if q.is_empty() {
+                // System apps opens over another page, and that must not be the results.
+                #[cfg(feature = "archon")]
+                if st.current.get() == SYSTEM {
+                    st.nav.replace(&[]);
+                }
                 show(&st, st.current.get());
             } else {
                 results(&st, &q);
             }
+        });
+    }
+    // Escape in the search field empties it, which shows the page from before the search.
+    {
+        let st = st.clone();
+        search.connect_stop_search(move |search| {
+            if search.text().is_empty() { go_back(&st) } else { search.set_text("") }
         });
     }
     let keys = gtk4::EventControllerKey::new();
@@ -364,6 +378,11 @@ fn build_ui(app: &adw::Application) {
         keys.connect_key_pressed(move |_, k, _, m| {
             if k == gtk4::gdk::Key::f && m.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
                 st.search.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            // From the side bar and the search field too, where the page's own Escape does not reach.
+            if k == gtk4::gdk::Key::Escape {
+                go_back(&st);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -436,6 +455,18 @@ fn bar_row(current: usize) -> usize {
         return SYSTEM;
     }
     if current < SECTIONS.len() || current == INSTALLED { current } else { 0 }
+}
+
+/// One step back: from an app or System apps to the page under it, from the results to the page
+/// before the search, and in a narrow window from the page to the side bar.
+fn go_back(st: &S) {
+    if st.nav.navigation_stack().n_items() > 1 {
+        st.nav.pop();
+    } else if !st.search.text().is_empty() {
+        st.search.set_text("");
+    } else if st.split.is_collapsed() {
+        st.split.set_show_content(false);
+    }
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────
