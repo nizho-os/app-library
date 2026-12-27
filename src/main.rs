@@ -13,6 +13,7 @@ mod packages;
 #[cfg(all(test, feature = "archon"))]
 mod packages_tests;
 mod perms;
+mod pictures;
 mod request;
 mod theme;
 
