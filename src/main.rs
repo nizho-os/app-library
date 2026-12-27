@@ -18,6 +18,7 @@ mod packages_tests;
 mod perms;
 mod pictures;
 mod request;
+mod side_bar;
 mod theme;
 
 use std::cell::{Cell, RefCell};
@@ -31,6 +32,7 @@ use libadwaita as adw;
 
 use catalog::{App, Para, Pick};
 use request::Request;
+use side_bar::SideBar;
 
 // The id stays the one Capsule had, so docks and menus that pinned it keep working.
 const APP_ID: &str = "org.nizho.capsule";
@@ -55,6 +57,8 @@ const INSTALLED: usize = 100;
 /// Archon's page for apps installed for every account (feature "archon").
 #[cfg(feature = "archon")]
 const SYSTEM: usize = 101;
+/// Opens a window and no page.
+const ABOUT: usize = 102;
 
 const CSS: &str = "
 /* One corner shape for the buttons of a window; the pill stays for pages. */
@@ -84,7 +88,6 @@ label.dim-label, .al-card label.dim-label { color: @text_lo; opacity: 1; }
 .al-fact-k { font-size: 12px; }
 .al-fact-v { font-size: 15px; font-weight: 600; }
 .al-wide { color: @warn; font-weight: 600; font-size: 12px; }
-.al-badge { background: @text_hi; color: @bg_base; border-radius: 999px; padding: 0 7px; font-size: 11.5px; font-weight: 600; }
 .al-err { color: @danger; }
 .al-reach-row { padding: 10px 0; border-top: 1px solid @border_ui; }
 ";
@@ -113,9 +116,7 @@ struct St {
     window: adw::ApplicationWindow,
     split: adw::NavigationSplitView,
     nav: adw::NavigationView,
-    top_list: gtk4::ListBox,
-    bottom_list: gtk4::ListBox,
-    badge: gtk4::Label,
+    bar: SideBar,
     search: gtk4::SearchEntry,
     apps: RefCell<Rc<Vec<App>>>,
     picks: Vec<Pick>,
@@ -223,48 +224,18 @@ fn build_ui(app: &adw::Application) {
         .default_height(820)
         .build();
 
-    // Sidebar
-    let top_list = gtk4::ListBox::new();
-    top_list.add_css_class("navigation-sidebar");
-    top_list.add_css_class("al-side");
-    for (title, icon, _) in SECTIONS {
-        top_list.append(&nav_row(icon, title, None));
-    }
-    let badge = gtk4::Label::new(None);
-    badge.add_css_class("al-badge");
-    badge.set_visible(false);
-    let bottom_list = gtk4::ListBox::new();
-    bottom_list.add_css_class("navigation-sidebar");
-    bottom_list.add_css_class("al-side");
-    bottom_list.append(&nav_row("download-simple", "Installed & updates", Some(&badge)));
-    #[cfg(feature = "archon")]
-    {
-        let r = nav_row("cpu", "System apps", None);
-        r.set_widget_name("system");
-        bottom_list.append(&r);
-    }
-    let about_row = nav_row("info", "About", None);
-    about_row.set_widget_name("about");
-    bottom_list.append(&about_row);
-    let side_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    side_box.append(&top_list);
-    let spacer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-    side_box.append(&spacer);
-    side_box.append(&bottom_list);
-    side_box.set_margin_bottom(16);
-    let side_tb = adw::ToolbarView::new();
-    let side_bar = adw::HeaderBar::builder().title_widget(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)).build();
-    let side_title = label("App Library", &["al-side-title"]);
-    side_title.set_wrap(false);
-    side_title.set_margin_start(18);
-    side_bar.pack_start(&side_title);
-    side_bar.add_css_class("al-top");
-    top_list.set_margin_top(4);
-    side_tb.add_top_bar(&side_bar);
-    side_tb.add_css_class("al-side-pane");
-    side_tb.set_content(Some(&side_box));
-    let side_page = adw::NavigationPage::new(&side_tb, "App Library");
+    let sections: Vec<_> = SECTIONS.iter().enumerate().map(|(id, (name, icon, _))| side_bar::Item { id, name, icon }).collect();
+    let bar = SideBar::new(
+        "App Library",
+        &sections,
+        &[
+            side_bar::Item { id: INSTALLED, name: "Installed & updates", icon: "download-simple" },
+            #[cfg(feature = "archon")]
+            side_bar::Item { id: SYSTEM, name: "System apps", icon: "cpu" },
+            side_bar::Item { id: ABOUT, name: "About", icon: "info" },
+        ],
+    );
+    let side_page = adw::NavigationPage::new(bar.widget(), "App Library");
 
     // Content
     let search = gtk4::SearchEntry::new();
@@ -278,15 +249,25 @@ fn build_ui(app: &adw::Application) {
     let top_bar = adw::HeaderBar::builder().title_widget(&search).show_back_button(true).build();
     top_bar.add_css_class("al-top");
     content_tb.add_top_bar(&top_bar);
-    content_tb.add_css_class("al-main");
     content_tb.set_content(Some(&nav));
     let content_page = adw::NavigationPage::new(&content_tb, "Apps");
 
     let split = adw::NavigationSplitView::new();
     split.set_sidebar(Some(&side_page));
     split.set_content(Some(&content_page));
-    split.set_max_sidebar_width(228.0);
-    split.set_min_sidebar_width(228.0);
+    split.set_sidebar_width_unit(adw::LengthUnit::Px);
+    {
+        let weak = split.downgrade();
+        bar.on_width(move |width| {
+            let Some(split) = weak.upgrade() else { return };
+            // The least may never be over the most, also in between.
+            split.set_min_sidebar_width(0.0);
+            split.set_max_sidebar_width(f64::from(width));
+            split.set_min_sidebar_width(f64::from(width));
+        });
+        let bar = bar.clone();
+        split.connect_collapsed_notify(move |split| bar.set_folded(split.is_collapsed()));
+    }
     window.set_content(Some(&split));
     // Only the last matching breakpoint applies, so each one sets all it needs.
     let breakpoint = |condition: &str| {
@@ -295,8 +276,6 @@ fn build_ui(app: &adw::Application) {
         bp
     };
     let big = breakpoint("min-width: 1601px");
-    big.add_setter(&split, "max-sidebar-width", Some(&260.0.to_value()));
-    big.add_setter(&split, "min-sidebar-width", Some(&260.0.to_value()));
     let narrow = breakpoint("max-width: 999px");
     let collapsed = breakpoint("max-width: 760sp");
     let tiny = breakpoint("max-width: 699px");
@@ -310,9 +289,7 @@ fn build_ui(app: &adw::Application) {
         window: window.clone(),
         split,
         nav,
-        top_list: top_list.clone(),
-        bottom_list: bottom_list.clone(),
-        badge,
+        bar: bar.clone(),
         search: search.clone(),
         apps: RefCell::new(Rc::new(Vec::new())),
         picks: catalog::load_picks(),
@@ -353,51 +330,21 @@ fn build_ui(app: &adw::Application) {
                 return;
             }
             let Some(st) = weak.upgrade() else { return };
-            let before = st.before_system.get();
-            st.current.set(before);
-            st.bottom_list.unselect_all();
-            st.top_list.unselect_all();
-            if before == INSTALLED {
-                st.bottom_list.select_row(st.bottom_list.row_at_index(0).as_ref());
-            } else {
-                st.top_list.select_row(st.top_list.row_at_index(before.min(SECTIONS.len() - 1) as i32).as_ref());
-            }
+            st.current.set(st.before_system.get());
+            mark_current(&st);
         });
     }
 
     {
         let st = st.clone();
-        top_list.connect_row_activated(move |_, row| {
-            st.bottom_list.unselect_all();
-            st.search.set_text("");
-            show(&st, row.index() as usize);
-        });
-    }
-    {
-        let st = st.clone();
-        bottom_list.connect_row_activated(move |list, row| {
-            #[cfg(feature = "archon")]
-            if row.widget_name() == "system" {
-                st.top_list.unselect_all();
-                st.search.set_text("");
-                show(&st, SYSTEM);
-                return;
-            }
-            if row.widget_name() == "about" {
-                list.unselect_all();
-                if st.current.get() == INSTALLED {
-                    list.select_row(list.row_at_index(0).as_ref());
-                }
-                #[cfg(feature = "archon")]
-                if st.current.get() == SYSTEM {
-                    list.select_row(list.row_at_index(1).as_ref());
-                }
+        bar.on_open(move |id| {
+            if id == ABOUT {
                 about(&st);
-                return;
+            } else {
+                st.search.set_text("");
+                show(&st, id);
             }
-            st.top_list.unselect_all();
-            st.search.set_text("");
-            show(&st, INSTALLED);
+            mark_current(&st);
         });
     }
     {
@@ -411,29 +358,10 @@ fn build_ui(app: &adw::Application) {
             }
         });
     }
-    // Tabbing or arrowing through the sidebar moves its highlight along without opening
-    // anything. When the keyboard leaves, the highlight goes back to the page that shows.
-    let through = gtk4::EventControllerFocus::new();
+    let keys = gtk4::EventControllerKey::new();
     {
         let st = st.clone();
-        through.connect_leave(move |_| {
-            if st.search.text().trim().is_empty() {
-                mark_current(&st);
-            }
-        });
-    }
-    side_box.add_controller(through);
-    let esc = gtk4::EventControllerKey::new();
-    {
-        let st = st.clone();
-        let window = window.downgrade();
-        esc.connect_key_pressed(move |_, k, _, m| {
-            // Nothing is focused on opening; the first Tab starts at the search field.
-            let none = window.upgrade().is_some_and(|w| gtk4::prelude::GtkWindowExt::focus(&w).is_none());
-            if k == gtk4::gdk::Key::Tab && m.is_empty() && none && st.search.is_sensitive() {
-                st.search.grab_focus();
-                return glib::Propagation::Stop;
-            }
+        keys.connect_key_pressed(move |_, k, _, m| {
             if k == gtk4::gdk::Key::f && m.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
                 st.search.grab_focus();
                 return glib::Propagation::Stop;
@@ -441,9 +369,9 @@ fn build_ui(app: &adw::Application) {
             glib::Propagation::Proceed
         });
     }
-    window.add_controller(esc);
+    window.add_controller(keys);
 
-    top_list.select_row(top_list.row_at_index(0).as_ref());
+    mark_current(&st);
     show(&st, 0);
     window.present();
     crate::theme::preview_shot(&window);
@@ -474,9 +402,7 @@ fn resize_explore(st: &S) {
 fn list_waiting(st: &S, waiting: bool) {
     st.search.set_sensitive(!waiting);
     for i in 1..SECTIONS.len() {
-        if let Some(row) = st.top_list.row_at_index(i as i32) {
-            row.set_sensitive(!waiting);
-        }
+        st.bar.set_can_open(i, !waiting);
     }
 }
 
@@ -499,37 +425,17 @@ fn try_again(st: &S) {
     glib::spawn_future_local(async move { start(&st).await });
 }
 
-/// Highlights the sidebar row of the section that shows.
+/// Marks the page that shows in the side bar. An app opened by its name stands on Explore.
 fn mark_current(st: &S) {
-    let now = st.current.get();
-    #[cfg(feature = "archon")]
-    let system = now == SYSTEM;
-    #[cfg(not(feature = "archon"))]
-    let system = false;
-    st.top_list.unselect_all();
-    st.bottom_list.unselect_all();
-    if now == INSTALLED || system {
-        st.bottom_list.select_row(st.bottom_list.row_at_index(i32::from(system)).as_ref());
-    } else {
-        st.top_list.select_row(st.top_list.row_at_index(now.min(SECTIONS.len() - 1) as i32).as_ref());
-    }
+    st.bar.select(bar_row(st.current.get()));
 }
 
-fn nav_row(icon: &str, title: &str, badge: Option<&gtk4::Label>) -> gtk4::ListBoxRow {
-    let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-    let i = ic(icon);
-    i.set_pixel_size(18);
-    b.append(&i);
-    let l = gtk4::Label::new(Some(title));
-    l.set_xalign(0.0);
-    l.set_hexpand(true);
-    b.append(&l);
-    if let Some(badge) = badge {
-        b.append(badge);
+fn bar_row(current: usize) -> usize {
+    #[cfg(feature = "archon")]
+    if current == SYSTEM {
+        return SYSTEM;
     }
-    let r = gtk4::ListBoxRow::new();
-    r.set_child(Some(&b));
-    r
+    if current < SECTIONS.len() || current == INSTALLED { current } else { 0 }
 }
 
 // ── Loading ──────────────────────────────────────────────────────────────────
@@ -661,21 +567,18 @@ fn open(st: &S, req: Request) {
             }
         }
         Request::Section(n) => {
-            st.bottom_list.unselect_all();
-            st.top_list.select_row(st.top_list.row_at_index(n as i32).as_ref());
             st.current.set(n);
+            mark_current(st);
         }
         Request::Installed => {
-            st.top_list.unselect_all();
-            st.bottom_list.select_row(st.bottom_list.row_at_index(0).as_ref());
             st.current.set(INSTALLED);
+            mark_current(st);
         }
         Request::System => {
             #[cfg(feature = "archon")]
             {
-                st.top_list.unselect_all();
-                st.bottom_list.select_row(st.bottom_list.row_at_index(1).as_ref());
                 st.current.set(SYSTEM);
+                mark_current(st);
             }
         }
         Request::Search(q) => st.search.set_text(&q),
@@ -709,13 +612,17 @@ async fn check_updates(st: &S) {
     }
     let n = v.len();
     *st.updates.borrow_mut() = v;
+    let now = glib::DateTime::now_local().ok().and_then(|t| t.format("%H:%M").ok());
+    // After a check that failed, the last line keeps the time of the one that did not.
+    if let (true, Some(t)) = (ok, &now) {
+        st.bar.set_foot(&format!("Updates checked at {t}"));
+    }
     *st.checked.borrow_mut() = if ok {
-        glib::DateTime::now_local().ok().and_then(|t| t.format("%H:%M").ok()).map(|t| format!("Checked at {t}.")).unwrap_or_default()
+        now.map(|t| format!("Checked at {t}.")).unwrap_or_default()
     } else {
         "Couldn't check for updates. Check the internet connection and try again.".into()
     };
-    st.badge.set_label(&n.to_string());
-    st.badge.set_visible(n > 0);
+    st.bar.set_updates(INSTALLED, n);
     if st.current.get() == INSTALLED && st.search.text().is_empty() && st.nav.navigation_stack().n_items() <= 1 {
         show(st, INSTALLED);
     }

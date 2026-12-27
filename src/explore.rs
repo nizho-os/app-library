@@ -29,7 +29,6 @@ pub enum Size {
 
 /// The measures of one size, in logical pixels.
 struct Measures {
-    side: i32,
     margin: i32,
     /// From the header bar to the lead.
     top: i32,
@@ -50,7 +49,6 @@ struct Measures {
 
 fn measures(size: Size) -> Measures {
     let big = Measures {
-        side: 260,
         margin: 40,
         top: 8,
         lead_h: 428,
@@ -68,7 +66,6 @@ fn measures(size: Size) -> Measures {
         columns: 4,
     };
     let small = Measures {
-        side: 228,
         margin: 28,
         top: 0,
         lead_h: 316,
@@ -97,20 +94,10 @@ fn measures(size: Size) -> Measures {
 const MOST_WIDTH: i32 = 2200;
 const LEAD_PICTURE: i32 = 984;
 
-const CSS: &str = "
+pub const CSS: &str = "
 headerbar.al-top { min-height: 56px; }
-.al-side row { min-height: 38px; margin: 0 12px 4px 12px; padding: 0 12px; border-radius: 8px; }
-.al-side row:selected { background-color: @al_open; }
-.al-side row:selected label { font-weight: 600; }
 /* The stills set this page's plain words in 14 px; the desktop's default is a little larger. */
-.al-side row, .al-show-all, entry.al-search, .al-status { font-size: 14px; }
-.al-side row:disabled, .al-side row:disabled * { filter: none; }
-.al-side row:disabled { opacity: 0.45; }
-.al-side { background: transparent; padding: 0; }
-.al-side-pane { background-color: @al_side; }
-/* The line to the sidebar, on the page's first pixel so that nothing moves. */
-.al-main { box-shadow: inset 1px 0 @border_ui; }
-.al-side-title { font-size: 15px; font-weight: 600; }
+.al-show-all, entry.al-search, .al-status { font-size: 14px; }
 entry.al-search { min-height: 34px; padding: 0 8px 0 13px; border: 1px solid @al_search; border-radius: 8px; background: @bg_base; box-shadow: none; }
 entry.al-search:disabled { border-color: @border_ui; }
 entry.al-search > image:first-child { -gtk-icon-size: 18px; margin-right: 4px; color: @text_lo; }
@@ -153,11 +140,8 @@ thread_local! {
 }
 
 fn restyle(dark: bool) {
-    let (open, side, search, boxed) =
-        if dark { ("#2a2d34", "@bg_sunken", "#767b83", "@bg_sunken") } else { ("#e6e9ed", "@bg_raised", "#8c929a", "@bg_raised") };
-    let mut css = format!(
-        "@define-color al_open {open};\n@define-color al_side {side};\n@define-color al_search {search};\n@define-color al_box {boxed};\n{CSS}"
-    );
+    let (search, boxed) = if dark { ("#767b83", "@bg_sunken") } else { ("#8c929a", "@bg_raised") };
+    let mut css = format!("@define-color al_search {search};\n@define-color al_box {boxed};\n{CSS}");
     LEAD_COLOURS.with(|c| {
         if let Some(both) = c.borrow().as_ref() {
             let [bg, on, lo] = &both[usize::from(dark)];
@@ -778,7 +762,7 @@ pub fn page(st: &S) -> adw::NavigationPage {
     // A very wide window: the page stops growing and stays left.
     let weak = body.downgrade();
     sc.hadjustment().connect_page_size_notify(move |a| {
-        let spare = (a.page_size() as i32 - (MOST_WIDTH - m.side)).max(0);
+        let spare = (a.page_size() as i32 - (MOST_WIDTH - crate::side_bar::WIDTH)).max(0);
         let weak = weak.clone();
         glib::idle_add_local_once(move || {
             if let Some(body) = weak.upgrade() {
@@ -836,7 +820,7 @@ mod tests {
     #[test]
     fn the_leads_picture_keeps_its_sides() {
         // Window widths 1920, 1366, 1240 and 1096, then one too narrow for the whole window.
-        for (wide, room, tall) in [(984, 380, 380), (690, 284, 284), (564, 284, 284), (420, 284, 236), (323, 284, 284)] {
+        for (wide, room, tall) in [(984, 380, 380), (678, 284, 284), (552, 284, 284), (408, 284, 229), (323, 284, 284)] {
             assert_eq!(lead_picture_height(wide, room, 1920, 1080), tall, "{wide}");
         }
     }

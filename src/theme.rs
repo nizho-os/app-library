@@ -22,6 +22,9 @@ pub const PALETTE_DARK: &str = "
 @define-color text_hi    #f1f1f1;
 @define-color text_lo    #a6a6a6;
 @define-color text_muted #8c8c8c;
+@define-color bg_side    #131518;
+@define-color row_hover  rgba(255,255,255,0.04);
+@define-color row_sel    rgba(255,255,255,0.075);
 @define-color accent     #4db491;
 @define-color accent_dim #0e8f5d;
 @define-color secondary  #60a5fa;
@@ -43,6 +46,9 @@ pub const PALETTE_LIGHT: &str = "
 @define-color text_hi    #111111;
 @define-color text_lo    #5c5c5c;
 @define-color text_muted #737373;
+@define-color bg_side    #f4f5f7;
+@define-color row_hover  rgba(0,0,0,0.035);
+@define-color row_sel    rgba(0,0,0,0.065);
 @define-color accent     #0e8a5f;
 @define-color accent_dim #0b6e4b;
 @define-color secondary  #0f6cbd;
