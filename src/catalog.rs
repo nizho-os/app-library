@@ -313,6 +313,8 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
                     continue;
                 }
                 let text = squash(&buf);
+                // What a release changed has a description of its own.
+                let about = stack.iter().any(|s| s.0 == "description") && !stack.iter().any(|s| s.0 == "releases");
                 match (name.as_str(), parent) {
                     // Older entries name the .desktop file; <bundle> below has the real Flatpak id.
                     ("id", "component") => a.id = text.trim_end_matches(".desktop").to_string(),
@@ -328,8 +330,8 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
                     ("url", "component") if url_home => a.homepage = text,
                     ("category", "categories") => a.categories.push(text),
                     ("keyword", "keywords") => a.keywords.push(text.to_lowercase()),
-                    ("p", "description") if !text.is_empty() => a.description.push(Para::P(text)),
-                    ("li", _) if stack.iter().any(|s| s.0 == "description") && !text.is_empty() => a.description.push(Para::Li(text)),
+                    ("p", "description") if about && !text.is_empty() => a.description.push(Para::P(text)),
+                    ("li", _) if about && !text.is_empty() => a.description.push(Para::Li(text)),
                     ("icon", "component") if icon_w >= 64 => {
                         if a.icon.is_none() || icon_w == 128 {
                             a.icon = Some(PathBuf::from(text));
@@ -374,7 +376,7 @@ mod tests {
     <url type="bugtracker">https://example.org/bugs</url>
     <url type="homepage">https://signal.org/</url>
     <categories><category>Network</category><category>Chat</category></categories>
-    <releases><release version="8.35.0" timestamp="1763000000"/><release version="8.34.0" timestamp="1762000000"/></releases>
+    <releases><release version="8.35.0" timestamp="1763000000"><description><p>Faster</p><ul><li>One fault less</li></ul></description></release><release version="8.34.0" timestamp="1762000000"/></releases>
     <custom><value key="flathub::verification::verified">false</value></custom>
     <branding><color type="primary" scheme_preference="light">#aabbcc</color><color type="primary" scheme_preference="dark">#112233</color></branding>
     <screenshots><screenshot type="default"><image type="source" width="1920">https://dl.flathub.org/media/a_orig.png</image><image type="thumbnail" width="1248">https://dl.flathub.org/media/a_1248.png</image><image type="thumbnail" width="752">https://dl.flathub.org/media/a_752.png</image><image type="thumbnail" width="624">https://dl.flathub.org/media/a_624.png</image></screenshot><screenshot><image type="source">https://dl.flathub.org/media/b.png</image></screenshot></screenshots>
