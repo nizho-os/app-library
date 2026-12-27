@@ -14,9 +14,47 @@ image doesn't change. It replaces Capsule.
 - **Picked by Nizho** is the short list in `/usr/share/nizho/apps.json`, the same one
   `nizho search` reads. It is a selection, not an audit: nobody at Nizho has reviewed these
   apps' code.
+- **Explore** shows one lead app, up to four of the picks with a picture, a row of
+  logos and what verified publishers updated lately. Which pick goes where is the `place` field in
+  `apps.json`; a list without it gets the places in `data/apps.json.example`.
 - **Installed & updates** lists your apps, checks Flathub for updates and updates one or all.
 - **System apps** (Cargo feature `archon`, on by default) is the page for apps installed for
   every account, run by Nizho's Archon package service over D-Bus (`org.nizho.Archon1`).
+
+## Side bar and keys
+
+The side bar has the sizes, letters and colours of the one in Nizho Settings: the kinds of apps
+above, and Installed & updates (with the number of updates), System apps and About below. Its
+last line says when updates were last checked.
+
+| Key | Does |
+|---|---|
+| Tab, Shift+Tab | Side bar, search, then the page from top to bottom, and back |
+| Up, Down, Home, End | Move in the side bar without opening anything |
+| Enter, Space | Open the row, app or button that has the ring |
+| Ctrl+F | Search |
+| Escape | Empty the search, or go one page back |
+
+## What it asks the network for
+
+When you open App Library, it asks Flathub for its list of apps, for updates and for the
+screenshots on the first page (up to four). Flathub, and Fastly, the company that delivers its
+files, see your internet address and what was asked for.
+
+- **The list:** `flatpak` fetches it when your copy is more than a day old. A list that is
+  already on the computer is shown first.
+- **Updates:** `flatpak remote-ls --updates` when App Library opens.
+- **The screenshots:** asked for when the first page is on screen and they are not
+  already stored, about 1 MB for four. They are kept in `~/.cache/nizho-capsule/pictures/`; others there are
+  removed. Not fetched on a connection marked as metered, or with `NIZHO_APPLIB_OFFLINE=1`.
+  Flathub signs its list, not these files, so each is taken only from
+  `https://dl.flathub.org/media/`, without following redirects, up to 3 MB, 10 seconds and
+  4000 px a side, and only if it is a PNG, JPEG or WebP by content. No cookie is sent and
+  the user agent is empty. A picture that does not arrive leaves the app's icon in its place.
+- **App pages and installing:** `flatpak remote-info`, `nizho size` and `nizho install` for that
+  app.
+- **Links** (a publisher's homepage, the picture credit) open in your browser, only when you
+  press them.
 
 ## Build
 
@@ -38,7 +76,7 @@ cargo test
 | `data/nizho-capsule.svg` | `/usr/share/icons/hicolor/scalable/apps/` |
 
 The binary and app id keep Capsule's names (`nizho-capsule`, `org.nizho.capsule`), so docks
-and menus that pinned Capsule keep working. At run time it needs `flatpak`, the `nizho`
+and menus that pinned Capsule keep working. At run time it needs `flatpak`, `curl`, the `nizho`
 command from [nizho-os/nizho](https://github.com/nizho-os/nizho) (`apps/nizho-install`) and
 the picks list. `data/apps.json.example` is a copy of that list.
 
@@ -50,6 +88,11 @@ the picks list. `data/apps.json.example` is a copy of that list.
 - This Nizho build compiles with and without `archon`, its unit tests pass, and its pages
   render in a headless preview. It has not run on a Nizho image yet, and the System apps
   page has not been tried against a running Archon service from inside App Library.
+- The first page with pictures, the side bar and the keys (December 2026) have run on the build
+  computer only, in a headless X server and a headless Wayland session, with made-up installed
+  apps and a stand-in for the Archon service. An earlier version fetched the four screenshots
+  from Flathub once; this one has only used stored pictures. They have not run on a Nizho image,
+  and nobody has tried them with a screen reader.
 
 ## Previews and tests
 
@@ -57,7 +100,7 @@ the picks list. `data/apps.json.example` is a copy of that list.
 |---|---|
 | `NIZHO_LOOK=light\|dark` | Force a look |
 | `NIZHO_APPLIB_PAGE=app:ID\|section:N\|installed\|system\|search:WORDS` | Open that page |
-| `NIZHO_APPLIB_OFFLINE=1` | Don't refresh the catalogue from the network |
+| `NIZHO_APPLIB_OFFLINE=1` | Don't refresh the catalogue or fetch pictures |
 | `NIZHO_APPLIB_ICONS=DIR` | Read the interface icons from DIR |
 | `NIZHO_APPS_CATALOG=FILE` | Read the picks from FILE |
 | `NIZHO_SHOT=FILE.png` | Save a picture of the window, then quit |
@@ -69,5 +112,18 @@ the picks list. `data/apps.json.example` is a copy of that list.
 GPL-3.0-or-later, see `LICENSE`. The interface icons are from
 [Phosphor Icons](https://phosphoricons.com) (MIT, see `icons/PHOSPHOR-LICENSE.txt`). App
 names, icons and descriptions shown in App Library come from Flathub and belong to each app's
-authors. `src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from Capsule's
+authors. The side bar's symbols are Phosphor's regular weight, `icons/applib-side-*.svg`.
+
+The first page brings its own pictures:
+
+- `icons/lead/org.gimp.GIMP.jpg`: a GIMP window with "ZeMarmot" by Aryeom (illustration
+  CC BY-SA 4.0), cropped. See `icons/lead/SOURCE.txt`.
+- `icons/apps/`: the logos of ten apps, shown before Flathub's list has arrived, each under
+  its project's licence. `icons/apps/sources.json` names where each came from, its licence and
+  who holds any trademark; the texts are in `icons/apps/licences/`.
+
+The screenshots on the picture cards are not part of this repository. Flathub states no
+licence for them; they are fetched to your computer and shown beside their app's name.
+
+`src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from Capsule's
 Archon integration in nizho-os/nizho.
