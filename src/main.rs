@@ -36,7 +36,7 @@ use catalog::{App, Para, Pick};
 use request::Request;
 use side_bar::SideBar;
 
-// The id stays the one Capsule had, so docks and menus that pinned it keep working.
+// The id keeps an earlier name, so docks and menus that pinned it keep working.
 const APP_ID: &str = "org.nizho.capsule";
 const PAGE: usize = 60;
 const REMOTE_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";

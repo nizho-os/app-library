@@ -2,7 +2,7 @@
 
 Nizho's app store. It lists the apps on Flathub, shows what each one can reach before you
 install it, and installs it for your account only, so no password is needed and the system
-image doesn't change. It replaces Capsule.
+image doesn't change.
 
 - **Real data only.** Names, publishers, summaries, icons, versions, licences and release
   dates come from the Flathub catalogue Flatpak already keeps on disk
@@ -75,8 +75,8 @@ cargo test
 | `data/org.nizho.capsule.desktop` | `/usr/share/applications/` |
 | `data/nizho-capsule.svg` | `/usr/share/icons/hicolor/scalable/apps/` |
 
-The binary and app id keep Capsule's names (`nizho-capsule`, `org.nizho.capsule`), so docks
-and menus that pinned Capsule keep working. At run time it needs `flatpak`, `curl`, the `nizho`
+The binary and app id keep an earlier name (`nizho-capsule`, `org.nizho.capsule`), so docks
+and menus that pinned it keep working. At run time it needs `flatpak`, `curl`, the `nizho`
 command from [nizho-os/nizho](https://github.com/nizho-os/nizho) (`apps/nizho-install`) and
 the picks list. `data/apps.json.example` is a copy of that list.
 
@@ -86,8 +86,13 @@ the picks list. `data/apps.json.example` is a copy of that list.
   with the real `arka` command and Flathub: installing, removing and updating LocalSend
   worked, and a failed update showed its error and left the app as it was.
 - This Nizho build compiles with and without `archon`, its unit tests pass, and its pages
-  render in a headless preview. It has not run on a Nizho image yet, and the System apps
-  page has not been tried against a running Archon service from inside App Library.
+  render in a headless preview.
+- Earlier versions installed apps in a Nizho virtual machine (see Nizho's README). In November
+  2026 the System apps page listed apps there through the real Archon service, and passed a test
+  on the build computer against that service with a small signed test store (see
+  `docs/ARCHON-INTEGRATION.md` in Nizho). No app has been installed or removed through that page
+  in a virtual machine or on hardware, and its three tabs have only run with a stand-in for the
+  service.
 - The first page with pictures, the side bar and the keys (December 2026) have run on the build
   computer only, in a headless X server and a headless Wayland session, with made-up installed
   apps and a stand-in for the Archon service. An earlier version fetched the four screenshots
@@ -125,5 +130,5 @@ The first page brings its own pictures:
 The screenshots on the picture cards are not part of this repository. Flathub states no
 licence for them; they are fetched to your computer and shown beside their app's name.
 
-`src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from Capsule's
+`src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from the
 Archon integration in nizho-os/nizho.

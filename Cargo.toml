@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "App Library: find and install Flathub apps for your account, after seeing what each one can reach"
 repository = "https://github.com/nizho-os/app-library"
 
-# The binary and app id keep Capsule's names, so docks and menus that pinned Capsule keep working.
+# The binary and app id keep an earlier name, so docks and menus that pinned it keep working.
 [[bin]]
 name = "nizho-capsule"
 path = "src/main.rs"
