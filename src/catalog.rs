@@ -171,6 +171,12 @@ fn attr(e: &BytesStart, key: &str) -> Option<String> {
     e.try_get_attribute(key).ok().flatten().and_then(|a| a.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
 }
 
+/// Ids are given to `flatpak` and `nizho` as words: one that begins with `-` would be an option.
+fn plain_id(id: &str) -> bool {
+    id.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -295,7 +301,7 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
                 let translated = own_lang || stack.iter().any(|s| s.1);
                 if name == "component" && stack.len() == 1 {
                     if let Some(a) = cur.take() {
-                        if !a.id.is_empty() && !a.name.is_empty() {
+                        if plain_id(&a.id) && !a.name.is_empty() {
                             out.push(a);
                         }
                     }
@@ -443,6 +449,20 @@ mod tests {
         let got = [with("../../other.png"), with(&whole), with("../128x128/own.png"), with("..")];
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got, [None, None, None, None]);
+    }
+
+    #[test]
+    fn an_app_whose_id_is_not_plain_is_left_out() {
+        let ids = |id: &str| {
+            let xml = XML.replace("app/org.kde.kdenlive/x86_64", &format!("app/{id}/x86_64"));
+            parse(&xml).unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>()
+        };
+        for good in ["org.kde.kdenlive", "_9.a-b.C_d"] {
+            assert_eq!(ids(good), ["org.signal.Signal", good, "org.gimp.GIMP"]);
+        }
+        for bad in ["--user", "-y", ".org", "9.org", "org.a b", "org.a;b", "org.\u{e4}"] {
+            assert_eq!(ids(bad), ["org.signal.Signal", "org.gimp.GIMP"], "{bad}");
+        }
     }
 
     #[test]
