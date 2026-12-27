@@ -1,0 +1,93 @@
+[
+  {
+    "file": "org.videolan.VLC.png",
+    "repository": "https://github.com/videolan/vlc",
+    "path": "share/icons/256x256/vlc.png",
+    "commit": "9ff696597d1d1427dc21f194b9b33d7427b1d35a",
+    "sha256": "a1ccd4a5006713dc65ad84f41281ce732c23533555debc4e71f6457bb26b8fa1",
+    "licence": "GPL-2.0-or-later",
+    "stated": "README.md line 22 and COPYING, for the whole project. VLC and the cone logo are trademarks of VideoLAN."
+  },
+  {
+    "file": "org.gimp.GIMP.svg",
+    "repository": "https://gitlab.gnome.org/GNOME/gimp-data",
+    "path": "images/logo/gimp-logo.svg",
+    "commit": "d5d964cecf8e51efa76226d26116c87a1c6b487d",
+    "sha256": "f16e91ac7ad855e30e5bf7b14eb734ece683ea65c743fb5ccdb7514aa2f549c6",
+    "licence": "CC-BY-SA-4.0",
+    "stated": "images/logo/README.md lines 12 and 222, for the logo itself. Author: Aryeom."
+  },
+  {
+    "file": "org.kde.krita.svg",
+    "repository": "https://invent.kde.org/graphics/krita",
+    "path": "krita/pics/branding/default/sc-apps-krita.svgz",
+    "commit": "fe16ff705eadaaac34556f37117ea55c49f12af5",
+    "sha256": "5bf2b401c5f90ff02227f3ed0e4fa51a92e589c24afa783004a5fab21fe1c26c",
+    "licence": "CC-BY-SA-4.0",
+    "stated": "Inside the SVG. Authors: Wolthera van Hövell tot Westerflier and Timothée Giet.",
+    "packed_sha256": "2aa7e4a604b50a68f707289735bd4215c63c5f60d979a04492b92b8ba3e76347"
+  },
+  {
+    "file": "org.inkscape.Inkscape.svg",
+    "repository": "https://gitlab.com/inkscape/inkscape",
+    "path": "share/icons/application/scalable/org.inkscape.Inkscape.svg",
+    "commit": "55610659a03210bd745e55907a8426ac10a18383",
+    "sha256": "7e0676d855fd9ca03268a434368ee25809f22e692754ad4077deb9b19f2070d6",
+    "licence": "CC-BY-SA-4.0",
+    "stated": "Inside the SVG: CC-BY-SA-4.0, author Andrew Michael (Andy) Fitzsimon, 2006. The project's branding page (inkscape.org/about/branding) says CC BY-SA 3.0 United States for the logo."
+  },
+  {
+    "file": "com.obsproject.Studio.svg",
+    "repository": "https://github.com/obsproject/obs-studio",
+    "path": "frontend/cmake/linux/icons/obs-logo-scalable.svg",
+    "commit": "08a2eb304b47fe6dba57b7e3675ca699f765a4be",
+    "sha256": "d879e0ce0d6a181af4fe5582230f63a70f3ed5ff33a09debe0ddd83b239f4b2b",
+    "licence": "GPL-2.0-or-later",
+    "stated": "README.rst line 22 and COPYING, for the whole project. A registered trademark."
+  },
+  {
+    "file": "com.usebottles.bottles.svg",
+    "repository": "https://github.com/bottlesdevs/Bottles",
+    "path": "data/icons/hicolor/scalable/apps/com.usebottles.bottles.svg",
+    "commit": "8085888106be810e3127f738fc7e402acd39eb6e",
+    "sha256": "c66d03948c2e27e22f3b55af8cecc5771837ebfc8cfcba8083956da8fb927291",
+    "licence": "GPL-3.0-only",
+    "stated": "project_license in the metainfo file and COPYING.md, for the whole project."
+  },
+  {
+    "file": "com.vscodium.codium.svg",
+    "repository": "https://github.com/VSCodium/vscodium",
+    "path": "src/stable/resources/linux/code.svg",
+    "commit": "dae0a9ebcee5cf0cabf697f4979454912b190a0d",
+    "sha256": "e622e6bdb70b0cfec57ad9df8717ea023b87e5e215003119b5a1a4d059fcd347",
+    "licence": "MIT",
+    "stated": "LICENSE, for the whole project."
+  },
+  {
+    "file": "com.github.jeromerobert.pdfarranger.svg",
+    "repository": "https://github.com/pdfarranger/pdfarranger",
+    "path": "data/icons/hicolor/scalable/apps/com.github.jeromerobert.pdfarranger.svg",
+    "commit": "497a30efd41fdaea794f22e4ac59429125ea7825",
+    "sha256": "fd4e94025d5eb14fa92170384c31971461a7b370fcfbcf6fe90be237b007eaf5",
+    "licence": "GPL-3.0-or-later",
+    "stated": "README.md and the metainfo file, for the whole project."
+  },
+  {
+    "file": "org.keepassxc.KeePassXC.svg",
+    "repository": "https://github.com/keepassxreboot/keepassxc",
+    "path": "share/icons/application/scalable/apps/keepassxc.svg",
+    "commit": "0eded87dd3503c0abd606af71dd407fd9b26e652",
+    "sha256": "46ac2bd17caa6d0b06bfb15c0692ed08d27245c8636d88b5a70fa2c484a8d11a",
+    "licence": "LGPL-2.0-only",
+    "stated": "COPYING lines 53 to 59, for the icon itself, as \"LGPL-2\". Author: Lorenzo Stella, 2016."
+  },
+  {
+    "file": "org.audacityteam.Audacity.png",
+    "repository": "https://github.com/audacity/audacity",
+    "path": "share/icons/AppIcon/AU4_AppIcon_256x256.png",
+    "commit": "fa70e31075ed55af9ce1dc0468b649759890b50e",
+    "sha256": "72793789832b81474a304072c0876fe974c2dcfc1ee0b6875225f9d0197bf062",
+    "licence": "GPL-3.0-only",
+    "stated": "Top of LICENSE.txt, for the whole project: GPL-3.0, and GPL-2.0-or-later where nothing else is stated."
+  }
+]

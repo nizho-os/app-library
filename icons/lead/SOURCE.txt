@@ -1,0 +1,9 @@
+org.gimp.GIMP.jpg
+  The lead picture of the first page. Screenshot of GIMP 3 with "ZeMarmot", scene 4 cut 15,
+  illustration by Aryeom, from the ZeMarmot film project.
+  Licence of the illustration: CC BY-SA 4.0 (LICENSE-CC-BY-SA-4.0.txt), as stated in the
+  caption Flathub's list gives for this screenshot: "Illustration by Aryeom (CC by-sa 4.0
+  International)". The caption does not mention the GIMP window around it.
+  Taken from: https://dl.flathub.org/media/org/gimp/GIMP/800933a572869e1c8daee367dc2287cb/screenshots/image-1_orig.png
+  Changed here: saved as JPEG at its own 1920 x 1080. The app cuts it to fit the window, so
+  its credit says "cropped".
