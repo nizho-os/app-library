@@ -743,7 +743,7 @@ fn verified_mark() -> gtk4::Image {
     let v = gtk4::Image::from_icon_name("applib-seal-check-symbolic");
     v.set_pixel_size(14);
     v.add_css_class("al-verified");
-    v.set_tooltip_text(Some("Flathub checked that this publisher is who it says it is."));
+    v.set_tooltip_text(Some("Flathub checked that this publisher controls the website or code account the app is named after."));
     v
 }
 
