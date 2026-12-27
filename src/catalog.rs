@@ -30,13 +30,73 @@ pub struct App {
     /// Unix time of the newest release the app lists, 0 when it lists none.
     pub released: i64,
     pub icon: Option<PathBuf>,
+    /// The publisher's own colours: (scheme_preference "light"/"dark", "#rrggbb").
+    pub brand: Vec<(String, String)>,
+    /// One entry per screenshot, in Flathub's order: the address of its 752 px copy.
+    pub shots: Vec<Option<String>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Pick {
     pub id: String,
     pub name: String,
     pub about: String,
+    /// Where the first page shows it; nothing for a pick that is only under "Show all".
+    pub place: Place,
+}
+
+/// The `place` field of apps.json. Positions start at 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Place {
+    pub lead: Option<Lead>,
+    /// Picture card, with the number of the screenshot it shows.
+    pub card: Option<u32>,
+    pub shot: u32,
+    /// Row of logos.
+    pub row: Option<u32>,
+    /// First opening, before Flathub's list is here, with the words for a small window.
+    pub first: Option<u32>,
+    pub short: String,
+}
+
+/// What the lead needs beside the pick's own name and line. Its picture comes with App
+/// Library, under lead/<id>.jpg.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lead {
+    /// Background and grey text, for Light and for Dark.
+    pub colour: [String; 2],
+    pub text: [String; 2],
+    /// The second sentence.
+    pub note: String,
+    /// Read out in place of the picture.
+    pub alt: String,
+    pub credit: String,
+    pub licence: String,
+}
+
+fn lead(v: &serde_json::Value) -> Option<Lead> {
+    let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
+    let pair = |key: &str| [0, 1].map(|i| v[key][i].as_str().unwrap_or("").to_string());
+    let credit = text("credit");
+    let licence = text("licence");
+    // No maker and licence, no lead. The link is only ever to a licence's own page.
+    if credit.is_empty() || !licence.starts_with("https://creativecommons.org/licenses/") {
+        return None;
+    }
+    Some(Lead { colour: pair("colour"), text: pair("text"), note: text("note"), alt: text("alt"), credit, licence })
+}
+
+fn place(v: &serde_json::Value) -> Place {
+    let p = &v["place"];
+    let n = |key: &str| p[key].as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0);
+    Place {
+        lead: lead(&p["lead"]),
+        card: n("card"),
+        shot: n("shot").unwrap_or(1),
+        row: n("row"),
+        first: n("first"),
+        short: p["short"].as_str().unwrap_or("").to_string(),
+    }
 }
 
 /// Where Flatpak keeps the Flathub catalogue: the user's copy first (what `nizho`
@@ -78,7 +138,21 @@ pub fn load(dir: &Path) -> Result<Vec<App>, String> {
 pub fn load_picks() -> Vec<Pick> {
     let path = std::env::var("NIZHO_APPS_CATALOG").unwrap_or_else(|_| "/usr/share/nizho/apps.json".into());
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&text) else { return Vec::new() };
+    let mut picks = parse_picks(&text);
+    // A list without any `place` (an older image): the places of the copy that comes with App Library.
+    if picks.iter().all(|p| p.place == Place::default()) {
+        let shipped = parse_picks(include_str!("../data/apps.json.example"));
+        for pick in &mut picks {
+            if let Some(s) = shipped.iter().find(|s| s.id.eq_ignore_ascii_case(&pick.id)) {
+                pick.place = s.place.clone();
+            }
+        }
+    }
+    picks
+}
+
+pub fn parse_picks(text: &str) -> Vec<Pick> {
+    let Ok(serde_json::Value::Array(items)) = serde_json::from_str(text) else { return Vec::new() };
     items
         .iter()
         .filter_map(|v| {
@@ -86,6 +160,7 @@ pub fn load_picks() -> Vec<Pick> {
                 id: v.get("id")?.as_str()?.to_string(),
                 name: v.get("name")?.as_str()?.to_string(),
                 about: v.get("about").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                place: place(v),
             })
         })
         .collect()
@@ -120,7 +195,7 @@ fn release_time(e: &BytesStart) -> i64 {
 
 const CAPTURE: &[&str] = &[
     "id", "name", "summary", "developer_name", "project_license", "url", "category", "keyword", "p", "li", "icon", "value",
-    "bundle",
+    "bundle", "color", "image",
 ];
 
 pub fn parse(xml: &str) -> Result<Vec<App>, String> {
@@ -135,6 +210,10 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
     let mut url_home = false;
     let mut value_verified = false;
     let mut first_release = true;
+    let mut scheme = String::new();
+    // Width of the screenshot image being read, 0 for the source picture.
+    let mut shot_w = 0u32;
+    let mut best = 0u32;
     loop {
         match r.read_event().map_err(|e| format!("Flathub's list is damaged: {e}"))? {
             Event::Start(e) => {
@@ -155,6 +234,20 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
                     match name.as_str() {
                         "icon" => {
                             icon_w = if attr(&e, "type").as_deref() == Some("cached") {
+                                attr(&e, "width").and_then(|w| w.parse().ok()).unwrap_or(0)
+                            } else {
+                                0
+                            };
+                        }
+                        "color" => scheme = attr(&e, "scheme_preference").unwrap_or_default(),
+                        "screenshot" => {
+                            best = 0;
+                            if let Some(a) = cur.as_mut() {
+                                a.shots.push(None);
+                            }
+                        }
+                        "image" => {
+                            shot_w = if attr(&e, "type").as_deref() == Some("thumbnail") {
                                 attr(&e, "width").and_then(|w| w.parse().ok()).unwrap_or(0)
                             } else {
                                 0
@@ -235,6 +328,14 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
                             a.icon = Some(PathBuf::from(text));
                         }
                     }
+                    ("color", "branding") if !text.is_empty() => a.brand.push((scheme.clone(), text)),
+                    // 752 px wide, or the nearest thumbnail between 600 and 1248.
+                    ("image", "screenshot") if (600..=1248).contains(&shot_w) && (best == 0 || shot_w.abs_diff(752) < best.abs_diff(752)) => {
+                        best = shot_w;
+                        if let Some(last) = a.shots.last_mut() {
+                            *last = Some(text);
+                        }
+                    }
                     ("value", "custom") if value_verified => a.verified = text == "true",
                     _ => {}
                 }
@@ -268,6 +369,8 @@ mod tests {
     <categories><category>Network</category><category>Chat</category></categories>
     <releases><release version="8.35.0" timestamp="1763000000"/><release version="8.34.0" timestamp="1762000000"/></releases>
     <custom><value key="flathub::verification::verified">false</value></custom>
+    <branding><color type="primary" scheme_preference="light">#aabbcc</color><color type="primary" scheme_preference="dark">#112233</color></branding>
+    <screenshots><screenshot type="default"><image type="source" width="1920">https://dl.flathub.org/media/a_orig.png</image><image type="thumbnail" width="1248">https://dl.flathub.org/media/a_1248.png</image><image type="thumbnail" width="752">https://dl.flathub.org/media/a_752.png</image><image type="thumbnail" width="624">https://dl.flathub.org/media/a_624.png</image></screenshot><screenshot><image type="source">https://dl.flathub.org/media/b.png</image></screenshot></screenshots>
   </component>
   <component type="desktop-application"><id>org.kde.kdenlive.desktop</id><name>Kdenlive</name>
     <bundle type="flatpak" runtime="org.kde.Platform/x86_64/6.11">app/org.kde.kdenlive/x86_64/stable</bundle></component>
@@ -297,6 +400,28 @@ mod tests {
         assert_eq!(s.categories, ["Network", "Chat"]);
         assert_eq!(s.icon.as_deref(), Some(Path::new("org.signal.Signal.png")));
         assert_eq!(s.description, [Para::P("Signal is a private messenger & more!".into()), Para::Li("Calls".into())]);
+    }
+
+    #[test]
+    fn reads_colours_and_the_752_px_screenshot() {
+        let s = &parse(XML).unwrap()[0];
+        assert_eq!(s.brand, [("light".to_string(), "#aabbcc".to_string()), ("dark".into(), "#112233".into())]);
+        assert_eq!(s.shots, [Some("https://dl.flathub.org/media/a_752.png".to_string()), None]);
+    }
+
+    #[test]
+    fn the_shipped_list_places_every_slot_once() {
+        let picks = parse_picks(include_str!("../data/apps.json.example"));
+        assert_eq!(picks.iter().filter(|p| p.place.lead.is_some()).count(), 1);
+        let slots = |f: fn(&Place) -> Option<u32>| {
+            let mut n: Vec<u32> = picks.iter().filter_map(|p| f(&p.place)).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(slots(|p| p.card), [1, 2, 3, 4]);
+        assert_eq!(slots(|p| p.row), (1..=10).collect::<Vec<_>>());
+        assert_eq!(slots(|p| p.first), (1..=9).collect::<Vec<_>>());
+        assert!(picks.iter().all(|p| p.place.first.is_none() || !p.place.short.is_empty()));
     }
 
     #[test]

@@ -3,85 +3,105 @@
     "id": "org.videolan.VLC",
     "name": "VLC",
     "about": "Plays almost any video or audio file.",
-    "category": "Media"
+    "category": "Media",
+    "place": {"row": 1, "first": 1, "short": "Video and music"}
   },
   {
     "id": "org.kde.kdenlive",
     "name": "Kdenlive",
     "about": "Video editor. Used in place of Premiere Pro or Final Cut.",
-    "category": "Media"
+    "category": "Media",
+    "place": {"card": 3, "shot": 1}
   },
   {
     "id": "com.obsproject.Studio",
     "name": "OBS Studio",
     "about": "Records the screen and streams video.",
-    "category": "Media"
+    "category": "Media",
+    "place": {"row": 2, "first": 6, "short": "Record the screen"}
   },
   {
     "id": "org.audacityteam.Audacity",
     "name": "Audacity",
     "about": "Records and edits sound.",
-    "category": "Media"
+    "category": "Media",
+    "place": {"row": 4, "first": 5, "short": "Edit sound"}
   },
   {
     "id": "org.gimp.GIMP",
     "name": "GIMP",
     "about": "Photo editor and painting tool. Used in place of Photoshop; it is a different program with different files.",
-    "category": "Graphics"
+    "category": "Graphics",
+    "place": {"lead": {
+      "colour": ["#f4e4cb", "#293a56"], "text": ["#4b4334", "#c8d0dc"],
+      "note": "Used in place of Photoshop. It is a different program with different files.",
+      "alt": "GIMP with a drawing of three marmots",
+      "credit": "Picture: ZeMarmot by Aryeom, CC BY-SA 4.0, cropped",
+      "licence": "https://creativecommons.org/licenses/by-sa/4.0/"
+    }}
   },
   {
     "id": "org.kde.krita",
     "name": "Krita",
     "about": "Digital painting. Used in place of Photoshop or Clip Studio for drawing.",
-    "category": "Graphics"
+    "category": "Graphics",
+    "place": {"card": 1, "shot": 4, "first": 2, "short": "Paint"}
   },
   {
     "id": "org.inkscape.Inkscape",
     "name": "Inkscape",
     "about": "Vector drawing. Used in place of Illustrator; it is a different program and layouts can differ.",
-    "category": "Graphics"
+    "category": "Graphics",
+    "place": {"row": 3, "first": 3, "short": "Draw logos"}
   },
   {
     "id": "org.blender.Blender",
     "name": "Blender",
     "about": "3D modelling and animation.",
-    "category": "Graphics"
+    "category": "Graphics",
+    "place": {"card": 2, "shot": 1}
   },
   {
     "id": "org.libreoffice.LibreOffice",
     "name": "LibreOffice",
     "about": "Documents, spreadsheets and slides. Opens and saves Word, Excel and PowerPoint formats; complex layouts can differ.",
-    "category": "Office"
+    "category": "Office",
+    "place": {"card": 4, "shot": 4}
   },
   {
     "id": "org.onlyoffice.desktopeditors",
     "name": "ONLYOFFICE",
     "about": "Documents, spreadsheets and slides. Can open Word, Excel and PowerPoint files; complex layouts can differ.",
-    "category": "Office"
+    "category": "Office",
+    "place": {"row": 6}
   },
   {
-    "id": "org.mozilla.thunderbird",
+    "id": "org.mozilla.Thunderbird",
     "name": "Thunderbird",
     "about": "Email.",
-    "category": "Internet"
+    "category": "Internet",
+    "place": {"row": 5}
   },
   {
     "id": "org.signal.Signal",
     "name": "Signal",
     "about": "Private messaging.",
-    "category": "Internet"
+    "category": "Internet",
+    "place": {"row": 10}
   },
   {
     "id": "org.keepassxc.KeePassXC",
     "name": "KeePassXC",
     "about": "Password manager that keeps its file on this computer.",
-    "category": "Utilities"
+    "category": "Utilities",
+    "place": {"row": 7, "first": 4, "short": "Passwords, kept here"}
   },
   {
     "id": "com.bitwarden.desktop",
     "name": "Bitwarden",
     "about": "Password manager that syncs through Bitwarden's servers unless you host your own.",
-    "category": "Utilities"
+    "category": "Utilities",
+    "place": {"row": 8}
   },
   {
     "id": "com.protonvpn.www",
@@ -99,13 +119,15 @@
     "id": "com.vscodium.codium",
     "name": "VSCodium",
     "about": "Code editor built from VS Code's open source, without Microsoft's telemetry.",
-    "category": "Developer"
+    "category": "Developer",
+    "place": {"row": 9, "first": 7, "short": "Write code"}
   },
   {
     "id": "com.usebottles.bottles",
     "name": "Bottles",
     "about": "Runs Windows apps in a container.",
-    "category": "Utilities"
+    "category": "Utilities",
+    "place": {"first": 8, "short": "Some Windows apps"}
   },
   {
     "id": "org.darktable.Darktable",
@@ -123,6 +145,19 @@
     "id": "com.github.jeromerobert.pdfarranger",
     "name": "PDF Arranger",
     "about": "Merges, splits, rotates and reorders pages of PDF files.",
+    "category": "Office",
+    "place": {"first": 9, "short": "Sort PDF pages"}
+  },
+  {
+    "id": "com.github.johnfactotum.Foliate",
+    "name": "Foliate",
+    "about": "Reads e-books.",
     "category": "Office"
+  },
+  {
+    "id": "de.haeckerfelix.Shortwave",
+    "name": "Shortwave",
+    "about": "Plays radio stations from the internet.",
+    "category": "Media"
   }
 ]
