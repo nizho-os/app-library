@@ -18,7 +18,7 @@ default = ["archon"]
 archon = []
 
 [dependencies]
-gtk4 = "0.9"
+gtk4 = { version = "0.9", features = ["v4_10"] }
 libadwaita = { version = "0.7", features = ["v1_5"] }
 glib = "0.20"
 quick-xml = "0.41"

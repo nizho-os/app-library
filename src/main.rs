@@ -3,6 +3,7 @@
 //! go through `nizho install`, for the user's account only.
 
 mod app;
+mod art;
 #[cfg(feature = "archon")]
 mod archon;
 mod catalog;
