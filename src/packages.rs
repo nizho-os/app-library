@@ -875,6 +875,9 @@ fn action_card(package: Package, several: bool, update: bool, status: &gtk4::Lab
     card
 }
 
+/// Under the last row of a list. The lists themselves run to the window's edge.
+const END: i32 = 40;
+
 /// Discover: search all the system apps.
 fn discover_page() -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
@@ -911,6 +914,7 @@ fn discover_page() -> gtk4::Box {
     spinner.set_visible(false);
     page.append(&spinner);
     let list = crate::grid::card_grid(0, None);
+    list.set_margin_bottom(END);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -1129,6 +1133,7 @@ fn installed_page() -> gtk4::Box {
     sources.append(&repositories);
     sources.append(&crate::label("Apps you installed only for your account are under Installed & updates.", &["al-dev", "dim-label"]));
     content.append(&sources);
+    content.set_margin_bottom(END);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -1303,6 +1308,7 @@ fn history_page() -> gtk4::Box {
     refresh.set_halign(gtk4::Align::Start);
     page.append(&refresh);
     let days = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    days.set_margin_bottom(END);
     let scroll = gtk4::ScrolledWindow::builder()
         .vexpand(true)
         .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -1434,6 +1440,18 @@ pub fn page() -> gtk4::Box {
         progress.set_text(UNKNOWN);
     }
     footer.append(&again);
+    footer.set_margin_bottom(16);
+    // An empty footer would keep a strip free under the lists.
+    let parts: [gtk4::Widget; 3] = [progress.clone().upcast(), cancel.clone().upcast(), again.clone().upcast()];
+    footer.set_visible(parts.iter().any(|w| w.get_visible()));
+    for part in &parts {
+        let (footer, parts) = (footer.downgrade(), parts.each_ref().map(|w| w.downgrade()));
+        part.connect_visible_notify(move |_| {
+            if let Some(footer) = footer.upgrade() {
+                footer.set_visible(parts.iter().filter_map(|w| w.upgrade()).any(|w| w.get_visible()));
+            }
+        });
+    }
     FOOTER.with(|f| *f.borrow_mut() = Some((progress.downgrade(), again.downgrade())));
     again.connect_clicked({
         let (progress, stack) = (progress.clone(), stack.clone());

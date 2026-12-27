@@ -895,6 +895,8 @@ fn show_system(st: &S) {
     st.current.set(SYSTEM);
     let (sc, body) = scaffold("System apps", "Apps installed for every account. Archon, Nizho's system package service, makes every change.", true);
     body.set_vexpand(true);
+    // The lists on it end at the window's edge, not above an empty strip.
+    body.set_margin_bottom(0);
     body.append(&packages::page());
     let back = add_back(st, &sc, &body);
     let page = adw::NavigationPage::new(&sc, "System apps");
