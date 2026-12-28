@@ -120,7 +120,7 @@ fn actual_service_search_categories_details_confirmation_and_recovery() {
     stack.set_visible_child_name("history");
     wait(|| contains(&root, "cancelled"));
     stack.set_visible_child_name("settings");
-    wait(|| contains(&root, "verified builder"));
+    wait(|| contains(&root, "System package image building isn’t available yet"));
     // Only the runner's disposable, unprivileged service process is signalled.
     let pid: u32 = std::env::var("NIZHO_UI_SERVICE_PID")
         .expect("fixture service PID")

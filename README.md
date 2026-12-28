@@ -2,7 +2,8 @@
 
 Nizho's app store. It lists the apps on Flathub, shows what each one can reach before you
 install it, and installs it for your account only, so no password is needed and the system
-image doesn't change. It replaces Capsule.
+image doesn't change. The binary and app id keep their earlier names (nizho-capsule,
+org.nizho.capsule) so pinned docks keep working.
 
 - **Real data only.** Names, publishers, summaries, icons, versions, licences and release
   dates come from the Flathub catalogue Flatpak already keeps on disk
@@ -37,8 +38,8 @@ cargo test
 | `data/org.nizho.capsule.desktop` | `/usr/share/applications/` |
 | `data/nizho-capsule.svg` | `/usr/share/icons/hicolor/scalable/apps/` |
 
-The binary and app id keep Capsule's names (`nizho-capsule`, `org.nizho.capsule`), so docks
-and menus that pinned Capsule keep working. At run time it needs `flatpak`, the `nizho`
+The binary and app id keep their earlier names (`nizho-capsule`, `org.nizho.capsule`) so pinned
+docks keep working. At run time it needs `flatpak`, the `nizho`
 command from [nizho-os/nizho](https://github.com/nizho-os/nizho) (`apps/nizho-install`) and
 the picks list. `data/apps.json.example` is a copy of that list.
 
@@ -47,7 +48,7 @@ the picks list. `data/apps.json.example` is a copy of that list.
 - The same code, under ArkaOS's names, ran in an ArkaOS virtual machine on 21 November 2026
   with the real `arka` command and Flathub: installing, removing and updating LocalSend
   worked, and a failed update showed its error and left the app as it was.
-- This Nizho build compiles with and without `archon`, its unit tests pass, and its pages
+- This Nizho build compiles with and without `archon`, its unit tests passed locally on 18 December 2026, and its pages
   render in a headless preview. It has not run on a Nizho image yet, and the System apps
   page has not been tried against a running Archon service from inside App Library.
 
@@ -69,5 +70,5 @@ the picks list. `data/apps.json.example` is a copy of that list.
 GPL-3.0-or-later, see `LICENSE`. The interface icons are from
 [Phosphor Icons](https://phosphoricons.com) (MIT, see `icons/PHOSPHOR-LICENSE.txt`). App
 names, icons and descriptions shown in App Library come from Flathub and belong to each app's
-authors. `src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from Capsule's
+authors. `src/packages.rs`, `src/archon.rs` and `src/packages_tests.rs` come from the earlier
 Archon integration in nizho-os/nizho.
