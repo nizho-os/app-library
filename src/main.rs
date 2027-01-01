@@ -16,16 +16,19 @@ mod packages;
 #[cfg(all(test, feature = "archon"))]
 mod packages_tests;
 #[cfg(test)]
+mod install_tests;
+#[cfg(test)]
 mod keyboard_tests;
 mod perms;
 mod pictures;
 mod request;
 mod side_bar;
+mod stop;
 mod theme;
 mod updates;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -101,6 +104,11 @@ struct Inst {
     name: String,
     version: String,
     user: bool,
+    /// The copies in the user's account, as `nizho remove` is given them; more than one when two
+    /// versions are installed side by side.
+    copies: Vec<String>,
+    /// There is a copy for every account, which System apps lists.
+    system: bool,
     /// Its source says it gets no more updates.
     ended: bool,
     /// The app that takes its place, when it has one; there is nothing newer of the app itself then.
@@ -131,6 +139,18 @@ struct St {
     answered: Cell<Option<bool>>,
     /// Flatpak could not say which apps are installed.
     unlisted: Cell<bool>,
+    /// The installs under way, by app. They go on when their page is left.
+    jobs: RefCell<HashMap<String, Rc<Job>>>,
+    /// The apps being removed.
+    removing: RefCell<HashSet<String>>,
+    /// The app page opened last: its app, its buttons and the line under them.
+    page: RefCell<Option<(App, gtk4::Box, gtk4::Label)>>,
+    /// How an install or a removal ended, for an app whose page was not open then.
+    said: RefCell<HashMap<String, (String, bool)>>,
+    /// The Installed page lies under an app's page and shows what was there before a change.
+    installed_old: Cell<bool>,
+    /// Why the last removal from the Installed page failed; shown there until the next try.
+    remove_error: RefCell<Option<String>>,
     /// Why the last "Update all" failed; shown on the Installed page until the next try.
     update_error: RefCell<Option<String>>,
     load: RefCell<Load>,
@@ -307,6 +327,12 @@ fn build_ui(app: &adw::Application) {
         checked: RefCell::new(String::new()),
         answered: Cell::new(None),
         unlisted: Cell::new(false),
+        jobs: RefCell::default(),
+        removing: RefCell::default(),
+        page: RefCell::new(None),
+        said: RefCell::default(),
+        installed_old: Cell::new(false),
+        remove_error: RefCell::new(None),
         update_error: RefCell::new(None),
         load: RefCell::new(Load::Loading),
         current: Cell::new(0),
@@ -328,7 +354,17 @@ fn build_ui(app: &adw::Application) {
                 _ => explore::Size::Small,
             };
             if st.size.replace(size) != size {
+                st.jobs.borrow().values().for_each(|job| job.fit(size));
                 glib::idle_add_local_once(move || resize_explore(&st));
+            }
+        });
+    }
+    {
+        let weak = Rc::downgrade(&st);
+        st.nav.connect_popped(move |_, _| {
+            let Some(st) = weak.upgrade() else { return };
+            if st.installed_old.replace(false) {
+                glib::idle_add_local_once(move || redraw_installed(&st));
             }
         });
     }
@@ -397,6 +433,19 @@ fn build_ui(app: &adw::Application) {
         });
     }
     window.add_controller(keys);
+    // Closed while an app is being installed or removed, the window only goes out of sight, and the
+    // program ends when that is done. Without it, nothing reads what the command says, and the
+    // command stops or goes on depending on how far it is.
+    {
+        let weak = Rc::downgrade(&st);
+        window.connect_close_request(move |window| match weak.upgrade() {
+            Some(st) if working(&st) => {
+                window.set_visible(false);
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        });
+    }
 
     mark_current(&st);
     show(&st, 0);
@@ -659,26 +708,45 @@ async fn refresh_installed(st: &S) {
     if !ok {
         return;
     }
-    let mut m = HashMap::new();
+    *st.installed.borrow_mut() = read_installed(&out);
+}
+
+/// The apps in what `flatpak list` printed. The user's own copy of an app stands for it when it is
+/// also there for every account.
+fn read_installed(out: &str) -> HashMap<String, Inst> {
+    let mut m: HashMap<String, Inst> = HashMap::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() >= 4 {
-            let at = |i: usize| f.get(i).copied().unwrap_or("");
-            let refname = format!("app/{}", at(4));
-            let (ended, to) = updates::end_of_life(at(6)).unwrap_or_default();
-            let replaced = to.filter(|_| f[3] == "user" && updates::id_of(&refname, "app") == Some(f[0])).map(|to| Upd {
-                id: f[0].into(),
-                refname,
-                origin: at(5).into(),
-                version: String::new(),
-                size: String::new(),
-                moves_to: Some(to),
-                ended,
-            });
-            m.insert(f[0].to_string(), Inst { name: f[1].into(), version: f[2].into(), user: f[3] == "user", ended, replaced });
+        if f.len() < 4 {
+            continue;
+        }
+        let at = |i: usize| f.get(i).copied().unwrap_or("");
+        let refname = format!("app/{}", at(4));
+        let (ended, to) = updates::end_of_life(at(6)).unwrap_or_default();
+        let (user, known) = (f[3] == "user", updates::id_of(&refname, "app") == Some(f[0]));
+        let copies = if !user { Vec::new() } else { vec![if known { refname.clone() } else { f[0].to_string() }] };
+        let replaced = to.filter(|_| user && known).map(|to| Upd {
+            id: f[0].into(),
+            refname,
+            origin: at(5).into(),
+            version: String::new(),
+            size: String::new(),
+            moves_to: Some(to),
+            ended,
+        });
+        let new = Inst { name: f[1].into(), version: f[2].into(), user, copies, system: f[3] == "system", ended, replaced };
+        match m.get_mut(f[0]) {
+            None => {
+                m.insert(f[0].to_string(), new);
+            }
+            Some(had) if user && !had.user => *had = Inst { system: had.system, ..new },
+            Some(had) => {
+                had.system |= new.system;
+                had.copies.extend(new.copies);
+            }
         }
     }
-    *st.installed.borrow_mut() = m;
+    m
 }
 
 async fn check_updates(st: &S) {
@@ -1187,6 +1255,7 @@ fn app_page(st: &S, a: &App) {
     note.set_visible(false);
     note.set_margin_top(8);
     body.append(&note);
+    *st.page.borrow_mut() = Some((a.clone(), actions.clone(), note.clone()));
     fill_actions(st, a, &actions, &note);
 
     // Wraps to two or three a line on a narrow window instead of breaking words.
@@ -1345,8 +1414,111 @@ fn clear(b: &gtk4::Box) {
     }
 }
 
+/// Puts a line under the buttons of an app's page, or takes it away.
+fn say(note: &gtk4::Label, said: Option<(String, bool)>) {
+    note.set_visible(said.is_some());
+    note.remove_css_class("al-err");
+    if let Some((text, wrong)) = said {
+        note.set_label(&text);
+        if wrong {
+            note.add_css_class("al-err");
+        }
+    }
+}
+
+fn working(st: &S) -> bool {
+    !st.jobs.borrow().is_empty() || !st.removing.borrow().is_empty()
+}
+
+/// After an install or a removal: the app's page and the Installed page show how it is now. What is
+/// to be said about it waits for the app's page if that isn't open.
+fn app_changed(st: &S, id: &str, said: Option<(String, bool)>) {
+    match said {
+        Some(said) => st.said.borrow_mut().insert(id.to_string(), said),
+        None => st.said.borrow_mut().remove(id),
+    };
+    let page = st.page.borrow().clone().filter(|(a, actions, _)| a.id == id && actions.root().is_some());
+    if let Some((a, actions, note)) = page {
+        fill_actions(st, &a, &actions, &note);
+    }
+    redraw_installed(st);
+    if !working(st) && !st.window.is_visible() {
+        st.window.destroy();
+    }
+}
+
+/// Draws the Installed page again if it is on screen, and keeps it where it was scrolled to.
+fn redraw_installed(st: &S) {
+    if st.current.get() != INSTALLED || !st.search.text().is_empty() {
+        return;
+    }
+    if st.nav.navigation_stack().n_items() > 1 {
+        st.installed_old.set(true);
+        return;
+    }
+    let at = |st: &S| st.nav.visible_page().and_then(|p| p.child()).and_downcast::<gtk4::ScrolledWindow>().map(|sc| sc.vadjustment());
+    let was = at(st).map_or(0.0, |a| a.value());
+    show(st, INSTALLED);
+    if let (true, Some(now)) = (was > 0.0, at(st)) {
+        let once = Cell::new(false);
+        now.connect_changed(move |a| {
+            if a.upper() > a.page_size() && !once.replace(true) {
+                a.set_value(was);
+            }
+        });
+    }
+}
+
+/// Installs an app. Cancel stops the download itself; what had been put in place of the app by then
+/// is taken off again, so that it is either installed or not.
+fn install(st: &S, a: &App) {
+    let job = Job::new(&a.id);
+    st.jobs.borrow_mut().insert(a.id.clone(), job.clone());
+    app_changed(st, &a.id, None);
+    if std::env::var_os("NIZHO_APPLIB_SHOTS").is_some() {
+        // Previews and tests: the screen while the download is under way.
+        let w = st.window.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || shot(&w, "installing"));
+    }
+    let (st, a) = (st.clone(), a.clone());
+    glib::spawn_future_local(async move {
+        let command = ["nizho", "install", &a.id, "--yes", "--any", "--progress"];
+        let (end, out) = stop::run(&command, &job.stop, |l| job.update(l)).await;
+        job.ended();
+        let listed = || (!st.unlisted.get()).then(|| st.installed.borrow().get(&a.id).is_some_and(|i| i.user));
+        refresh_installed(&st).await;
+        let cancelled = job.stop.asked();
+        // Only what this install put there: the app can also have come from somewhere else.
+        if cancelled && end == stop::End::Failed && listed() == Some(true) && job.own.get() {
+            let _ = remove(&st, &a.id).await;
+            refresh_installed(&st).await;
+        }
+        let why = last_line(&out);
+        let said = stop::Ended { name: &a.name, end, cancelled, listed: listed(), shared: job.shared.get(), why: &why }.words();
+        st.jobs.borrow_mut().remove(&a.id);
+        app_changed(&st, &a.id, said);
+    });
+}
+
 fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
     clear(actions);
+    let job = st.jobs.borrow().get(&a.id).cloned();
+    if let Some(job) = job {
+        job.fit(st.size.get());
+        job.show_in(actions);
+        say(note, Some(("The first app of a kind also downloads the parts it shares with others, so it can take longer.".into(), false)));
+        if next_step().as_deref() == Some("cancel") {
+            test_step(st, &job.view);
+        }
+        return;
+    }
+    if st.removing.borrow().contains(&a.id) {
+        say(note, None);
+        busy(actions, "Removing…");
+        return;
+    }
+    let said = st.said.borrow_mut().remove(&a.id);
+    say(note, said);
     let inst = st.installed.borrow().get(&a.id).cloned();
     match inst {
         None => {
@@ -1354,31 +1526,8 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             b.add_css_class("suggested-action");
             b.add_css_class("pill");
             actions.append(&b);
-            let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
-            b.connect_clicked(move |_| {
-                let bar = install_progress(&actions);
-                note.set_visible(true);
-                note.remove_css_class("al-err");
-                note.set_label("The first app of a kind also downloads the parts it shares with others, so it can take longer.");
-                let (st, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
-                if std::env::var_os("NIZHO_APPLIB_SHOTS").is_some() {
-                    // Previews and tests: the screen while the download is under way.
-                    let w = st.window.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(2500), move || shot(&w, "installing"));
-                }
-                glib::spawn_future_local(async move {
-                    let (ok, out) = run_with_progress(&["nizho", "install", &a.id, "--yes", "--any", "--progress"], |l| bar.update(l)).await;
-                    bar.stop();
-                    refresh_installed(&st).await;
-                    if ok {
-                        note.set_visible(false);
-                    } else {
-                        note.add_css_class("al-err");
-                        note.set_label(&format!("Not installed: {}", last_line(&out)));
-                    }
-                    fill_actions(&st, &a, &actions, &note);
-                });
-            });
+            let (st, a) = (st.clone(), a.clone());
+            b.connect_clicked(move |_| install(&st, &a));
         }
         Some(i) => {
             let open = gtk4::Button::with_label("Open");
@@ -1390,15 +1539,39 @@ fn fill_actions(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
             if i.user {
                 let rm = gtk4::Button::with_label("Remove");
                 rm.add_css_class("flat");
-                let (st2, a2, actions2, note2) = (st.clone(), a.clone(), actions.clone(), note.clone());
-                rm.connect_clicked(move |_| confirm_remove(&st2, &a2, &actions2, &note2));
+                let (st, a) = (st.clone(), a.clone());
+                rm.connect_clicked(move |_| confirm_remove(&st, &a.id, &a.name));
                 actions.append(&rm);
             } else {
-                actions.append(&label("Installed for every account", &["caption", "dim-label"]));
+                #[cfg(feature = "archon")]
+                if i.system {
+                    let there = gtk4::Button::with_label("System apps");
+                    there.add_css_class("flat");
+                    let st = st.clone();
+                    there.connect_clicked(move |_| {
+                        show(&st, SYSTEM);
+                        mark_current(&st);
+                    });
+                    actions.append(&there);
+                }
+                let why = label(why_not_here(&i), &["caption", "dim-label"]);
+                why.set_max_width_chars(24);
+                actions.append(&why);
             }
         }
     }
     test_step(st, actions);
+}
+
+/// Why an app that isn't the user's own has no Remove here.
+fn why_not_here(i: &Inst) -> &'static str {
+    if cfg!(feature = "archon") && i.system {
+        "Installed for every account. Remove it in System apps."
+    } else if i.system {
+        "Installed for every account. App Library only removes apps from yours."
+    } else {
+        "Installed in another Flatpak folder. App Library only removes apps from your account."
+    }
 }
 
 // ── Test hook ────────────────────────────────────────────────────────────────
@@ -1417,6 +1590,12 @@ fn shot(window: &adw::ApplicationWindow, name: &str) {
     if let (Some(node), Some(r)) = (snap.to_node(), window.native().and_then(|n| n.renderer())) {
         let _ = r.render_texture(&node, None).save_to_png(PathBuf::from(dir).join(format!("{name}.png")));
     }
+}
+
+/// The button that the test presses next.
+fn next_step() -> Option<String> {
+    let plan = std::env::var("NIZHO_APPLIB_ACT").ok()?;
+    plan.split(',').nth(STEP.with(|c| c.get())).map(String::from)
 }
 
 fn test_step(st: &S, actions: &gtk4::Box) {
@@ -1446,51 +1625,117 @@ fn test_step(st: &S, actions: &gtk4::Box) {
     });
 }
 
-/// Runs a command and hands each "NIZHO-PROGRESS" line from it to `on_progress` as it
-/// arrives. Returns whether it succeeded and its other output (errors included), so the
-/// last line can say what failed.
-async fn run_with_progress(args: &[&str], on_progress: impl Fn(&str)) -> (bool, String) {
-    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE);
-    launcher.setenv("LC_ALL", "C", true);
-    let argv: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
-    let p = match launcher.spawn(&argv) {
-        Ok(p) => p,
-        Err(e) => return (false, e.to_string()),
-    };
-    let mut rest = String::new();
-    if let Some(out) = p.stdout_pipe() {
-        let lines = gio::DataInputStream::new(&out);
-        while let Ok(Some(line)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
-            match line.strip_prefix("NIZHO-PROGRESS ") {
-                Some(fields) => on_progress(fields),
-                None => {
-                    rest.push_str(&line);
-                    rest.push('\n');
-                }
-            }
-        }
-    }
-    let ok = p.wait_future().await.is_ok() && p.is_successful();
-    (ok, rest)
-}
-
-/// The install row while an app downloads: a bar and how much has arrived. Until the
-/// first numbers come (or with an older `nizho` that sends none) the bar pulses.
-struct InstallProgress {
+/// An install under way: a bar, how much has arrived, and Cancel. Until the first numbers come (or
+/// with an older `nizho` that sends none) the bar pulses.
+struct Job {
+    id: String,
+    view: gtk4::Box,
+    side: gtk4::Box,
     bar: gtk4::ProgressBar,
     text: gtk4::Label,
+    cancel: gtk4::Button,
+    stop: Rc<stop::Stop>,
     pulse: RefCell<Option<glib::SourceId>>,
     /// (when, bytes done) over the last SPEED_WINDOW, for the time left.
     samples: RefCell<std::collections::VecDeque<(std::time::Instant, u64)>>,
+    /// The part being installed now.
+    part: RefCell<String>,
+    /// The app itself, or a part of its own, has had its turn.
+    own: Cell<bool>,
+    /// A part that other apps can use too is installed.
+    shared: Cell<bool>,
 }
 
 /// The time left is worked out from the speed over this long, and shown once this much is known.
 const SPEED_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
 const SPEED_MIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-impl InstallProgress {
+impl Job {
+    fn new(id: &str) -> Rc<Self> {
+        let view = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+        let side = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        side.set_valign(gtk4::Align::Center);
+        let bar = gtk4::ProgressBar::new();
+        bar.set_pulse_step(0.08);
+        let text = label("Getting ready to install…", &["caption", "dim-label"]);
+        // As wide as the bar whatever it says, so that Cancel stays where it is.
+        text.set_max_width_chars(1);
+        side.append(&bar);
+        side.append(&text);
+        view.append(&side);
+        let cancel = gtk4::Button::with_label("Cancel");
+        cancel.set_valign(gtk4::Align::Center);
+        view.append(&cancel);
+        let weak = bar.downgrade();
+        let pulse = glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
+            let Some(bar) = weak.upgrade() else { return glib::ControlFlow::Break };
+            bar.pulse();
+            glib::ControlFlow::Continue
+        });
+        let job = Rc::new(Job {
+            id: id.to_string(),
+            view,
+            side,
+            bar,
+            text,
+            cancel,
+            stop: stop::Stop::new(),
+            pulse: RefCell::new(Some(pulse)),
+            samples: RefCell::default(),
+            part: RefCell::default(),
+            own: Cell::new(false),
+            shared: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&job);
+        job.cancel.connect_clicked(move |cancel| {
+            let Some(job) = weak.upgrade() else { return };
+            cancel.set_sensitive(false);
+            job.text.set_label("Cancelling…");
+            job.stop.ask();
+        });
+        job
+    }
+
+    /// Cancel stands beside the progress, or under it where the window is narrow.
+    fn fit(&self, size: explore::Size) {
+        let beside = matches!(size, explore::Size::Big | explore::Size::Small);
+        self.view.set_orientation(if beside { gtk4::Orientation::Horizontal } else { gtk4::Orientation::Vertical });
+        self.cancel.set_halign(if beside { gtk4::Align::Fill } else { gtk4::Align::Start });
+        // Less of it there, so that the app's name keeps its room.
+        self.side.set_width_request(if beside { 280 } else { 200 });
+    }
+
+    /// Moves the progress to the page on screen; the page it was on before may be gone.
+    fn show_in(&self, actions: &gtk4::Box) {
+        if let Some(old) = self.view.parent().and_downcast::<gtk4::Box>() {
+            old.remove(&self.view);
+        }
+        actions.append(&self.view);
+    }
+
+    /// The command has ended, so there is nothing left to stop.
+    fn ended(&self) {
+        if let Some(id) = self.pulse.take() {
+            id.remove();
+        }
+        self.cancel.set_sensitive(false);
+        if !self.stop.asked() {
+            self.text.set_label("Finishing…");
+        }
+    }
+
+    fn note_part(&self, name: &str) {
+        let own = |name: &str| name.strip_prefix(&self.id).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        let before = self.part.replace(name.to_string());
+        if before != name && !before.is_empty() && !own(&before) {
+            self.shared.set(true);
+        }
+        self.own.set(self.own.get() || own(name));
+    }
+
     /// `fields`: bytes done, bytes expected, step, steps, name.
     fn update(&self, fields: &str) {
+        self.note_part(fields.split_whitespace().nth(4).unwrap_or(""));
         let Some((done, total, step, steps)) = parse_progress(fields) else { return };
         if total == 0 {
             return;
@@ -1512,12 +1757,8 @@ impl InstallProgress {
                 .then(|| time_left(total.saturating_sub(done), done.saturating_sub(d0) as f64 / span.as_secs_f64()))
                 .flatten()
         };
-        self.text.set_label(&progress_text(done, total, step, steps, left.as_deref()));
-    }
-
-    fn stop(&self) {
-        if let Some(id) = self.pulse.take() {
-            id.remove();
+        if !self.stop.asked() {
+            self.text.set_label(&progress_text(done, total, step, steps, left.as_deref()));
         }
     }
 }
@@ -1581,25 +1822,6 @@ fn progress_text(done: u64, total: u64, step: u32, steps: u32, left: Option<&str
     text
 }
 
-fn install_progress(actions: &gtk4::Box) -> Rc<InstallProgress> {
-    clear(actions);
-    let b = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-    b.set_width_request(260);
-    let bar = gtk4::ProgressBar::new();
-    bar.set_pulse_step(0.08);
-    let text = label("Getting ready to install…", &["caption", "dim-label"]);
-    text.set_xalign(0.0);
-    b.append(&bar);
-    b.append(&text);
-    actions.append(&b);
-    let pulse_bar = bar.clone();
-    let id = glib::timeout_add_local(std::time::Duration::from_millis(120), move || {
-        pulse_bar.pulse();
-        glib::ControlFlow::Continue
-    });
-    Rc::new(InstallProgress { bar, text, pulse: RefCell::new(Some(id)), samples: RefCell::default() })
-}
-
 fn busy(actions: &gtk4::Box, what: &str) {
     clear(actions);
     let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -1610,31 +1832,58 @@ fn busy(actions: &gtk4::Box, what: &str) {
     actions.append(&b);
 }
 
-fn confirm_remove(st: &S, a: &App, actions: &gtk4::Box, note: &gtk4::Label) {
-    let d = adw::AlertDialog::new(
-        Some(&format!("Remove {}?", a.name)),
-        Some("Its saved data and settings stay in your home folder, so installing it again picks up where you left off."),
-    );
+/// Removes the user's copies of an app; on failure, what the command said last.
+async fn remove(st: &S, id: &str) -> Result<(), String> {
+    let copies = st.installed.borrow().get(id).map(|i| i.copies.clone()).unwrap_or_default();
+    // Asked for an app that is there twice, Flatpak wants to know which, and nobody can answer it.
+    let which = if copies.len() > 1 { copies } else { vec![id.to_string()] };
+    let mut failed = None;
+    for one in which {
+        let (ok, out, err) = run(&["nizho", "remove", &one, "--yes"]).await;
+        if !ok {
+            failed = Some(last_line(if err.trim().is_empty() { &out } else { &err }));
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// What is said before an app goes.
+fn remove_question(i: Option<&Inst>) -> String {
+    let mut text = String::new();
+    if let Some(n) = i.map(|i| i.copies.len()).filter(|n| *n > 1) {
+        text.push_str(&format!("All {n} versions of it in your account are removed. "));
+    }
+    text.push_str("Its saved data and settings stay in your home folder, so installing it again picks up where you left off.");
+    if i.is_some_and(|i| i.system) {
+        text.push_str(" The copy for every account stays.");
+    }
+    text
+}
+
+fn confirm_remove(st: &S, id: &str, name: &str) {
+    let text = remove_question(st.installed.borrow().get(id));
+    let d = adw::AlertDialog::new(Some(&format!("Remove {name}?")), Some(&text));
     d.add_response("cancel", "Cancel");
     d.add_response("remove", "Remove");
     d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
     d.set_close_response("cancel");
-    let (st2, a, actions, note) = (st.clone(), a.clone(), actions.clone(), note.clone());
+    let (st2, id, name) = (st.clone(), id.to_string(), name.to_string());
     d.connect_response(None, move |_, r| {
-        if r != "remove" {
+        if r != "remove" || !st2.removing.borrow_mut().insert(id.clone()) {
             return;
         }
-        busy(&actions, "Removing…");
-        let (st, a, actions, note) = (st2.clone(), a.clone(), actions.clone(), note.clone());
+        *st2.remove_error.borrow_mut() = None;
+        app_changed(&st2, &id, None);
+        let (st, id, name) = (st2.clone(), id.clone(), name.clone());
         glib::spawn_future_local(async move {
-            let (ok, out, err) = run(&["nizho", "remove", &a.id, "--yes"]).await;
+            let failed = remove(&st, &id).await.err();
             refresh_installed(&st).await;
-            if !ok {
-                note.set_visible(true);
-                note.add_css_class("al-err");
-                note.set_label(&format!("Not removed: {}", last_line(if err.is_empty() { &out } else { &err })));
+            st.removing.borrow_mut().remove(&id);
+            let here = st.page.borrow().as_ref().is_some_and(|(a, actions, _)| a.id == id && actions.root().is_some());
+            if !here {
+                *st.remove_error.borrow_mut() = failed.as_ref().map(|why| format!("{name} was not removed: {why}"));
             }
-            fill_actions(&st, &a, &actions, &note);
+            app_changed(&st, &id, failed.filter(|_| here).map(|why| (format!("Not removed: {why}"), true)));
         });
     });
     d.present(Some(&st.window));
@@ -1949,6 +2198,11 @@ fn installed_page(st: &S) -> adw::NavigationPage {
     body.append(&foot);
 
     heading(&body, "Installed apps", "A to Z");
+    if let Some(why) = st.remove_error.borrow().as_ref() {
+        let failed = label(why, &["caption", "al-err"]);
+        failed.set_margin_bottom(10);
+        body.append(&failed);
+    }
     let mut ids: Vec<(String, Inst)> = inst.into_iter().collect();
     ids.sort_by_key(|(_, i)| i.name.to_lowercase());
     if ids.is_empty() {
@@ -1961,11 +2215,11 @@ fn installed_page(st: &S) -> adw::NavigationPage {
         let apps = st.apps.borrow().clone();
         for (id, i) in ids {
             let mut sub = i.version.clone();
-            if !i.user {
-                sub.push_str("  ·  installed for every account");
-            }
             if i.ended {
                 sub.push_str(if sub.is_empty() { "Gets no more updates" } else { "  ·  gets no more updates" });
+            }
+            if !i.user {
+                sub.push_str(&format!("  ·  {}", why_not_here(&i)));
             }
             let row = adw::ActionRow::builder().title(glib::markup_escape_text(&i.name).as_str()).subtitle(glib::markup_escape_text(sub.trim_start_matches("  ·  ")).as_str()).build();
             row.add_prefix(&installed_icon(st, &id));
@@ -1973,6 +2227,17 @@ fn installed_page(st: &S) -> adw::NavigationPage {
             open.set_valign(gtk4::Align::Center);
             let id2 = id.clone();
             open.connect_clicked(move |_| launch(&id2));
+            if i.user {
+                let going = st.removing.borrow().contains(&id);
+                let rm = gtk4::Button::with_label(if going { "Removing…" } else { "Remove" });
+                rm.set_valign(gtk4::Align::Center);
+                rm.add_css_class("flat");
+                rm.set_sensitive(!going);
+                open.set_sensitive(!going);
+                let (st, id, name) = (st.clone(), id.clone(), i.name.clone());
+                rm.connect_clicked(move |_| confirm_remove(&st, &id, &name));
+                row.add_suffix(&rm);
+            }
             row.add_suffix(&open);
             if let Some(a) = find(&apps, &id).cloned() {
                 row.set_activatable(true);

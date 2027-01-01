@@ -13,7 +13,7 @@ const LIST: &str = r##"<?xml version="1.0"?><components version="0.8" origin="fl
 <bundle type="flatpak">app/org.onlyoffice.desktopeditors/x86_64/stable</bundle>SHOTS-office<categories><category>Office</category></categories></component>
 </components>"##;
 
-fn settle() {
+pub(crate) fn settle() {
     let context = glib::MainContext::default();
     for _ in 0..200 {
         while context.iteration(false) {}
@@ -50,12 +50,12 @@ fn marked(st: &S) -> Vec<String> {
     rows.iter().filter(|r| r.is_selected()).map(name).collect()
 }
 
-fn shows(st: &S) -> String {
+pub(crate) fn shows(st: &S) -> String {
     st.nav.visible_page().expect("a page").title().into()
 }
 
 /// The app's own window on a made-up home folder; the list is read when this returns.
-fn open_window() -> S {
+pub(crate) fn open_window() -> S {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let list = home.join(".local/share/flatpak/appstream/flathub/x86_64/active");
     assert!(home.starts_with("/tmp") && !list.exists(), "a made-up home folder");

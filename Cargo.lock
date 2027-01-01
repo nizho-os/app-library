@@ -460,6 +460,7 @@ dependencies = [
  "glib",
  "gtk4",
  "libadwaita",
+ "libc",
  "quick-xml",
  "serde_json",
 ]
