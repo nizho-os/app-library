@@ -1505,7 +1505,7 @@ mod card_tests {
 
     #[test]
     fn icons_come_from_the_catalogue_then_the_install_then_the_theme() {
-        let exports = std::env::temp_dir().join(format!("applib-icons-{}", std::process::id()));
+        let exports = std::env::temp_dir().join(format!("applib-exports-{}", std::process::id()));
         let apps_dir = exports.join("128x128/apps");
         std::fs::create_dir_all(&apps_dir).unwrap();
         for id in ["org.example.Both", "org.example.Exported"] {
