@@ -147,6 +147,21 @@ fn goes_on(id: &str) -> bool {
     read(&name) != was
 }
 
+/// The window's own close button, wherever its bar stands now.
+fn close_button(from: &gtk4::Widget) -> Option<gtk4::Widget> {
+    if from.has_css_class("close") && from.is_mapped() {
+        return Some(from.clone());
+    }
+    let mut child = from.first_child();
+    while let Some(w) = child {
+        if let Some(found) = close_button(&w) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
 #[test]
 #[ignore = "requires a display, a private session bus and an empty HOME; run alone"]
 fn an_install_can_be_cancelled_and_started_again() {
@@ -171,6 +186,9 @@ fn an_install_can_be_cancelled_and_started_again() {
         settle();
         let (at, page) = (place(&st), st.nav.width() as f32);
         assert!(st.window.width() <= width && at.x() >= 0.0 && at.x() + at.width() <= page - 20.0, "{width}: {at:?} in {page}, window {}", st.window.width());
+        let close = close_button(st.window.upcast_ref()).unwrap();
+        let end = close.compute_bounds(&st.window).unwrap();
+        assert!(end.x() + end.width() <= width as f32, "{width}: the close button ends at {}", end.x() + end.width());
         let name = on_page(&st).into_iter().find(|w| w.has_css_class("al-h1")).unwrap();
         assert!(name.height() < 50, "{width}: the name keeps to one line");
         shot(&st.window, &format!("8-at-{width}"));
@@ -485,6 +503,7 @@ fn every_installed_app_can_be_removed_or_says_where() {
     open_app(&st, "org.gimp.GIMP");
     picture(&st, "7-for-every-account");
     assert!(says(&st, "Installed for every account.") && buttons(&st, "Remove").is_empty());
+    assert!(says(&st, "Source: Flathub, org.gimp.GIMP.") && !says(&st, "for your account only"));
     #[cfg(feature = "archon")]
     {
         press(&st, "System apps");

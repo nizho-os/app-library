@@ -306,6 +306,8 @@ fn build_ui(app: &adw::Application) {
     let narrow = breakpoint("max-width: 999px");
     let collapsed = breakpoint("max-width: 760sp");
     let tiny = breakpoint("max-width: 699px");
+    // Beside the side bar the full search would push the close button out of the window.
+    narrow.add_setter(&search, "width-request", Some(&300.to_value()));
     for bp in [&collapsed, &tiny] {
         bp.add_setter(&split, "collapsed", Some(&true.to_value()));
         // A fixed search width would stop the window, and clip the page, below about 520 px.
@@ -1312,7 +1314,9 @@ fn app_page(st: &S, a: &App) {
     }
     let source = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
     source.set_margin_top(10);
-    let src = label(&format!("Source: Flathub, {}. Installs for your account only.", a.id), &["caption", "dim-label"]);
+    let for_all = st.installed.borrow().get(&a.id).is_some_and(|i| !i.user);
+    let whose = if for_all { "" } else { " Installs for your account only." };
+    let src = label(&format!("Source: Flathub, {}.{whose}", a.id), &["caption", "dim-label"]);
     source.append(&src);
     if let Some(host) = web_host(&a.homepage) {
         let link = gtk4::LinkButton::with_label(&a.homepage, host);
