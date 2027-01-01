@@ -22,6 +22,12 @@ image doesn't change.
   an update lets an app do more than it can now, a question names the app and its new
   permissions first. An app that Flathub has replaced is shown with the app it moves to; one that
   Flathub has ended says that it gets no more updates.
+- **Cancel** stops an install, whatever part it is at. If the app itself was already in place by
+  then, it is removed again. Shared parts (runtimes) that were already installed stay. An install
+  goes on when you leave its page. If you close the window, it only goes out of sight, and App
+  Library ends when the install or removal is done.
+- **Remove** is there for every app in your account, also one that Flathub no longer lists. An app
+  installed for every account says that System apps removes it.
 - **System apps** (Cargo feature `archon`, on by default) is the page for apps installed for
   every account, run by Nizho's Archon package service over D-Bus (`org.nizho.Archon1`).
 
@@ -111,6 +117,9 @@ the picks list. `data/apps.json.example` is a copy of that list, and
 - Updating with new permissions, an app that was replaced and one that was ended (30 December
   2026) ran on the build computer only, off screen, with the real Flatpak 1.18.1 and a small
   store of our own. Nothing from Flathub was updated that way.
+- Cancelling an install and removing every kind of installed app (1 January 2027) ran on the build
+  computer only, off screen, with stand-in scripts for `nizho` and `flatpak`. No real download has
+  been cancelled with it yet.
 
 ## Previews and tests
 
@@ -122,7 +131,7 @@ the picks list. `data/apps.json.example` is a copy of that list, and
 | `NIZHO_APPLIB_ICONS=DIR` | Read the interface icons from DIR |
 | `NIZHO_APPS_CATALOG=FILE` | Read the picks from FILE |
 | `NIZHO_SHOT=FILE.png` | Save a picture of the window, then quit |
-| `NIZHO_APPLIB_ACT=install,remove` or `update-all` | Press those buttons, for tests |
+| `NIZHO_APPLIB_ACT=install,remove`, `install,cancel` or `update-all` | Press those buttons, for tests |
 | `NIZHO_APPLIB_ANSWER=update\|others\|cancel` | Answer the question about new permissions, for tests |
 | `NIZHO_APPLIB_SHOTS=DIR` | Save a picture of each test step |
 
