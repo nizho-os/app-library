@@ -30,7 +30,7 @@ const FEATURES: &[(&str, &str, bool, &str)] = &[
     ("devel", "Use developer features that weaken its sandbox", true, "code"),
     ("canbus", "Use the CAN bus", false, "plugs-connected"),
 ];
-const FILES: &[(&str, &str)] = &[
+pub const FILES: &[(&str, &str)] = &[
     ("host", "all your files"),
     ("host-os", "the system's files"),
     ("host-etc", "the system's settings in /etc"),
@@ -48,7 +48,7 @@ const WIDE_FILES: &[&str] = &["host", "host-os", "host-etc", "home", "xdg-config
 /// Shown under the list, as `nizho install` prints it.
 pub const CAVEAT: &str = "These are what the app asks for now. An update can change them, and the app can still ask you through your desktop to open a file or use the camera. They limit what the app reaches; they don't make it safe.";
 
-fn sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+pub fn sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for line in text.lines() {
         let line = line.trim();

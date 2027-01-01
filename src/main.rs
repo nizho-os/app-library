@@ -22,6 +22,7 @@ mod pictures;
 mod request;
 mod side_bar;
 mod theme;
+mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -35,6 +36,7 @@ use libadwaita as adw;
 use catalog::{App, Para, Pick};
 use request::Request;
 use side_bar::SideBar;
+use updates::Upd;
 
 // The id keeps an earlier name, so docks and menus that pinned it keep working.
 const APP_ID: &str = "org.nizho.capsule";
@@ -99,13 +101,10 @@ struct Inst {
     name: String,
     version: String,
     user: bool,
-}
-
-#[derive(Clone)]
-struct Upd {
-    id: String,
-    version: String,
-    size: String,
+    /// Its source says it gets no more updates.
+    ended: bool,
+    /// The app that takes its place, when it has one; there is nothing newer of the app itself then.
+    replaced: Option<Upd>,
 }
 
 enum Load {
@@ -125,6 +124,8 @@ struct St {
     scope: Cell<&'static str>,
     installed: RefCell<HashMap<String, Inst>>,
     updates: RefCell<Vec<Upd>>,
+    /// Parts that apps share and that wait too. "Update all" takes them along.
+    parts: RefCell<Vec<String>>,
     checked: RefCell<String>,
     /// Why the last "Update all" failed; shown on the Installed page until the next try.
     update_error: RefCell<Option<String>>,
@@ -298,6 +299,7 @@ fn build_ui(app: &adw::Application) {
         scope: Cell::new("--user"),
         installed: RefCell::new(HashMap::new()),
         updates: RefCell::new(Vec::new()),
+        parts: RefCell::new(Vec::new()),
         checked: RefCell::new(String::new()),
         update_error: RefCell::new(None),
         load: RefCell::new(Load::Loading),
@@ -614,30 +616,47 @@ fn open(st: &S, req: Request) {
 }
 
 async fn refresh_installed(st: &S) {
-    let (ok, out, _) = run(&["flatpak", "list", "--app", "--columns=application,name,version,installation"]).await;
+    let (ok, mut out, _) = run(&["flatpak", "list", "--app", updates::INSTALLED]).await;
+    if !ok {
+        out.clear();
+    }
     let mut m = HashMap::new();
-    if ok {
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() >= 4 {
-                m.insert(f[0].to_string(), Inst { name: f[1].into(), version: f[2].into(), user: f[3] == "user" });
-            }
+    for line in out.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() >= 4 {
+            let at = |i: usize| f.get(i).copied().unwrap_or("");
+            let refname = format!("app/{}", at(4));
+            let (ended, to) = updates::end_of_life(at(6)).unwrap_or_default();
+            let replaced = to.filter(|_| f[3] == "user" && updates::id_of(&refname, "app") == Some(f[0])).map(|to| Upd {
+                id: f[0].into(),
+                refname,
+                origin: at(5).into(),
+                version: String::new(),
+                size: String::new(),
+                moves_to: Some(to),
+                ended,
+            });
+            m.insert(f[0].to_string(), Inst { name: f[1].into(), version: f[2].into(), user: f[3] == "user", ended, replaced });
         }
     }
     *st.installed.borrow_mut() = m;
 }
 
 async fn check_updates(st: &S) {
-    let (ok, out, _) = run(&["flatpak", "remote-ls", "--user", "--updates", "--app", "--columns=application,version,download-size"]).await;
-    let mut v = Vec::new();
-    if ok {
-        for line in out.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            if f.len() >= 3 && !f[0].is_empty() {
-                v.push(Upd { id: f[0].into(), version: f[1].into(), size: f[2].trim().into() });
-            }
-        }
-    }
+    // --all: without it Flatpak keeps quiet about apps that their source has ended or replaced.
+    let (ok, out, _) = run(&["flatpak", "remote-ls", "--user", "--updates", "--all", updates::WAITING]).await;
+    let (mut v, parts) = if ok {
+        let inst = st.installed.borrow();
+        updates::waiting(&out, |id| inst.is_empty() || inst.contains_key(id))
+    } else {
+        Default::default()
+    };
+    *st.parts.borrow_mut() = parts;
+    // The last build of a replaced app is no update, but there is an app to move to.
+    let mut replaced: Vec<Upd> = st.installed.borrow().values().filter_map(|i| i.replaced.clone()).collect();
+    replaced.retain(|r| !v.iter().any(|u| u.id == r.id));
+    replaced.sort_by(|a, b| a.id.cmp(&b.id));
+    v.append(&mut replaced);
     let n = v.len();
     *st.updates.borrow_mut() = v;
     let now = glib::DateTime::now_local().ok().and_then(|t| t.format("%H:%M").ok());
@@ -1246,27 +1265,32 @@ fn app_page(st: &S, a: &App) {
             return;
         }
         for r in perms::parse(&meta) {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
-            row.add_css_class("al-reach-row");
-            let i = ic(r.icon);
-            i.set_pixel_size(18);
-            i.set_valign(gtk4::Align::Start);
-            i.add_css_class("dim-label");
-            row.append(&i);
-            let t = label(&r.text, &[]);
-            row.append(&t);
-            if r.wide {
-                let w = label("Broad access", &["al-wide"]);
-                w.set_wrap(false);
-                w.set_valign(gtk4::Align::Start);
-                row.append(&w);
-            }
-            reach_list.append(&row);
+            reach_list.append(&reach_row(&r));
         }
         let c = label(perms::CAVEAT, &["caption", "dim-label"]);
         c.set_margin_top(12);
         reach_list.append(&c);
     });
+}
+
+/// One thing an app can reach.
+fn reach_row(r: &perms::Reach) -> gtk4::Box {
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
+    row.add_css_class("al-reach-row");
+    let i = ic(r.icon);
+    i.set_pixel_size(18);
+    i.set_valign(gtk4::Align::Start);
+    i.add_css_class("dim-label");
+    row.append(&i);
+    let t = label(&r.text, &[]);
+    row.append(&t);
+    if r.wide {
+        let w = label("Broad access", &["al-wide"]);
+        w.set_wrap(false);
+        w.set_valign(gtk4::Align::Start);
+        row.append(&w);
+    }
+    row
 }
 
 fn clear(b: &gtk4::Box) {
@@ -1617,15 +1641,130 @@ fn installed_icon(st: &S, id: &str) -> gtk4::Image {
     app_icon(find(&apps, id), 40)
 }
 
+/// What each update asks for that the installed app may not do yet, asked of Flatpak a few at a time;
+/// None where one side could not be read.
+async fn new_permissions(ups: &[Upd]) -> Vec<Option<Vec<perms::Reach>>> {
+    let mut all = Vec::new();
+    for some in ups.chunks(6) {
+        let asked: Vec<_> = some
+            .iter()
+            .cloned()
+            .map(|u| {
+                glib::spawn_future_local(async move {
+                    let branch = u.refname.rsplit('/').next().unwrap_or("");
+                    let (had, old, _) = run(&["flatpak", "info", "--user", "--show-metadata", &u.id, branch]).await;
+                    let next = u.moves_to.as_ref().unwrap_or(&u.refname);
+                    let (has, new, _) = run(&["flatpak", "remote-info", "--user", "--show-metadata", &u.origin, next]).await;
+                    let read = had && has && [&old, &new].iter().all(|text| text.contains("[Application]"));
+                    read.then(|| updates::asks_for(&old, &new))
+                })
+            })
+            .collect();
+        for one in asked {
+            all.push(one.await.ok().flatten());
+        }
+    }
+    all
+}
+
+/// The question before updates that ask for more: which apps, and what they can do then.
+fn permission_question(st: &S, asking: &[(Upd, Option<Vec<perms::Reach>>)], others: bool) -> adw::AlertDialog {
+    let one = asking.len() == 1;
+    let body = match asking.iter().any(|(_, asks)| asks.is_none()) {
+        false if one => "With its update, this app can also:",
+        false => "With their updates, these apps can also:",
+        true if one => "What this update asks for could not be read.",
+        true => "These updates ask for something new, or what they ask for could not be read.",
+    };
+    let d = adw::AlertDialog::new(Some("New permissions"), Some(body));
+    let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let apps = st.apps.borrow().clone();
+    for (at, (u, asks)) in asking.iter().enumerate() {
+        let head = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        head.set_margin_top(if at == 0 { 6 } else { 20 });
+        head.set_margin_bottom(10);
+        head.append(&installed_icon(st, &u.id));
+        let words = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        words.set_valign(gtk4::Align::Center);
+        let name = st.installed.borrow().get(&u.id).map_or_else(|| u.id.clone(), |i| i.name.clone());
+        let name = label(&name, &["al-name"]);
+        name.set_lines(2);
+        name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        words.append(&name);
+        if let Some(to) = moves_to(&apps, u) {
+            words.append(&label(&to, &["al-dev", "dim-label"]));
+        }
+        head.append(&words);
+        list.append(&head);
+        match asks {
+            Some(asks) => asks.iter().for_each(|r| list.append(&reach_row(r))),
+            None => list.append(&reach_row(&perms::Reach { text: "Couldn't read what its update asks for".into(), wide: false, icon: "warning" })),
+        }
+    }
+    let sc = gtk4::ScrolledWindow::new();
+    sc.set_hscrollbar_policy(gtk4::PolicyType::Never);
+    sc.set_propagate_natural_height(true);
+    sc.set_max_content_height(360);
+    // A list that goes on below shows its scroll bar, so that no permission is missed.
+    sc.set_overlay_scrolling(false);
+    // Room for a permission and "Broad access" on one line.
+    sc.set_size_request(440, -1);
+    sc.set_child(Some(&list));
+    d.set_extra_child(Some(&sc));
+    d.add_response("cancel", "Cancel");
+    if others {
+        d.add_response("others", "Update the others");
+    }
+    d.add_response("update", if others || !one { "Update all" } else { "Update" });
+    d.set_response_appearance("update", adw::ResponseAppearance::Suggested);
+    d.set_close_response("cancel");
+    d
+}
+
+/// "Moves to ..." for an app that another one takes the place of.
+fn moves_to(apps: &[App], u: &Upd) -> Option<String> {
+    let id = updates::id_of(u.moves_to.as_ref()?, "app")?;
+    let name = find(apps, id).map_or(id, |a| a.name.as_str());
+    Some(format!("Moves to {name}, which takes its place"))
+}
+
 /// Update one app, or all of them, then show the Installed page again. What was updated leaves
 /// the list at once, so it isn't offered again while Flathub is asked for what's left.
-async fn update(st: &S, id: Option<&str>) {
+/// Updates that ask for more than the app may do now are named first, once for all of them.
+async fn update(st: &S, id: Option<&str>, button: &gtk4::Button) {
+    let mut ups = st.updates.borrow().clone();
+    ups.retain(|u| id.map_or(true, |id| u.id == id));
+    let asks = new_permissions(&ups).await;
+    if !ups.is_empty() && asks.iter().all(Option::is_none) {
+        *st.update_error.borrow_mut() = Some("couldn't read what the updates ask for. Check the internet connection and try again.".into());
+        show(st, INSTALLED);
+        return;
+    }
+    let asking: Vec<_> = ups.iter().cloned().zip(asks).filter(|(_, a)| a.as_ref().map_or(true, |a| !a.is_empty())).collect();
+    if !asking.is_empty() {
+        let d = permission_question(st, &asking, asking.len() < ups.len());
+        test_answer(st, &d);
+        match d.choose_future(&st.window).await.as_str() {
+            "update" => {}
+            "others" => ups.retain(|u| !asking.iter().any(|(a, _)| a.id == u.id)),
+            _ => {
+                show(st, INSTALLED);
+                return;
+            }
+        }
+    }
+    button.set_label("Updating…");
+    // By name: whatever else has turned up since is not updated unasked.
     let mut cmd = vec!["flatpak", "update", "--user", "-y", "--noninteractive"];
-    cmd.extend(id);
+    cmd.extend(ups.iter().map(|u| u.refname.as_str()));
+    let parts = st.parts.borrow().clone();
+    if id.is_none() {
+        cmd.extend(parts.iter().map(String::as_str));
+    }
     let (ok, out, err) = run(&cmd).await;
     *st.update_error.borrow_mut() = (!ok).then(|| last_line(if err.is_empty() { &out } else { &err }));
     if ok {
-        st.updates.borrow_mut().retain(|u| id.is_some_and(|id| u.id != id));
+        st.updates.borrow_mut().retain(|u| !ups.iter().any(|done| done.id == u.id));
     }
     refresh_installed(st).await;
     check_updates(st).await;
@@ -1633,6 +1772,17 @@ async fn update(st: &S, id: Option<&str>) {
         STEP.with(|c| c.set(2));
     }
     show(st, INSTALLED);
+}
+
+/// Test hook: NIZHO_APPLIB_ANSWER=update, others or cancel answers the question after its picture.
+fn test_answer(st: &S, d: &adw::AlertDialog) {
+    let Ok(answer) = std::env::var("NIZHO_APPLIB_ANSWER") else { return };
+    let (d, w) = (d.clone(), st.window.clone());
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+        shot(&w, "ask-permissions");
+        d.emit_by_name::<()>("response", &[&answer]);
+        d.force_close();
+    });
 }
 
 fn installed_page(st: &S) -> adw::NavigationPage {
@@ -1677,9 +1827,9 @@ fn installed_page(st: &S) -> adw::NavigationPage {
         let st = st.clone();
         all.connect_clicked(move |b| {
             b.set_sensitive(false);
-            b.set_label("Updating…");
-            let st = st.clone();
-            glib::spawn_future_local(async move { update(&st, None).await });
+            b.set_label("Checking…");
+            let (st, b) = (st.clone(), b.clone());
+            glib::spawn_future_local(async move { update(&st, None, &b).await });
         });
     }
 
@@ -1713,12 +1863,14 @@ fn installed_page(st: &S) -> adw::NavigationPage {
             let name = i.map(|i| i.name.clone()).unwrap_or_else(|| u.id.clone());
             let from = i.map(|i| i.version.clone()).unwrap_or_default();
             let sub = match (from.is_empty(), u.version.is_empty()) {
+                _ if u.moves_to.is_some() => moves_to(&st.apps.borrow(), u).unwrap_or_default(),
+                _ if u.ended => "Its last version. It gets no more updates.".into(),
                 (false, false) if from == u.version => format!("A newer build of {from}"),
                 (false, false) => format!("{from} → {}", u.version),
                 (true, false) => format!("New version {}", u.version),
                 _ => "A newer build is available".into(),
             };
-            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&name).as_str()).subtitle(sub).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&name).as_str()).subtitle(glib::markup_escape_text(&sub).as_str()).build();
             row.add_prefix(&installed_icon(st, &u.id));
             if !u.size.is_empty() {
                 let s = label(&u.size, &["dim-label", "caption"]);
@@ -1731,9 +1883,9 @@ fn installed_page(st: &S) -> adw::NavigationPage {
             let (st2, id) = (st.clone(), u.id.clone());
             b.connect_clicked(move |b| {
                 b.set_sensitive(false);
-                b.set_label("Updating…");
-                let (st, id) = (st2.clone(), id.clone());
-                glib::spawn_future_local(async move { update(&st, Some(&id)).await });
+                b.set_label("Checking…");
+                let (st, id, b) = (st2.clone(), id.clone(), b.clone());
+                glib::spawn_future_local(async move { update(&st, Some(&id), &b).await });
             });
             row.add_suffix(&b);
             list.append(&row);
@@ -1756,8 +1908,14 @@ fn installed_page(st: &S) -> adw::NavigationPage {
         list.set_selection_mode(gtk4::SelectionMode::None);
         let apps = st.apps.borrow().clone();
         for (id, i) in ids {
-            let sub = if i.user { i.version.clone() } else { format!("{}  ·  installed for every account", i.version) };
-            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&i.name).as_str()).subtitle(sub.trim_start_matches("  ·  ")).build();
+            let mut sub = i.version.clone();
+            if !i.user {
+                sub.push_str("  ·  installed for every account");
+            }
+            if i.ended {
+                sub.push_str(if sub.is_empty() { "Gets no more updates" } else { "  ·  gets no more updates" });
+            }
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&i.name).as_str()).subtitle(glib::markup_escape_text(sub.trim_start_matches("  ·  ")).as_str()).build();
             row.add_prefix(&installed_icon(st, &id));
             let open = gtk4::Button::with_label("Open");
             open.set_valign(gtk4::Align::Center);

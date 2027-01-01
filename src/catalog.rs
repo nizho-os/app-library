@@ -186,7 +186,7 @@ fn attr(e: &BytesStart, key: &str) -> Option<String> {
 }
 
 /// Ids are given to `flatpak` and `nizho` as words: one that begins with `-` would be an option.
-fn plain_id(id: &str) -> bool {
+pub fn plain_id(id: &str) -> bool {
     id.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }

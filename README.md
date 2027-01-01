@@ -18,7 +18,10 @@ image doesn't change.
 - **Explore** shows one lead app, up to four of the picks with a picture, a row of
   logos and what verified publishers updated lately. Which pick goes where is the `place` field in
   `apps.json`; a list without it gets the places in `data/apps.json.example`.
-- **Installed & updates** lists your apps, checks Flathub for updates and updates one or all.
+- **Installed & updates** lists your apps, checks Flathub for updates and updates one or all. If
+  an update lets an app do more than it can now, a question names the app and its new
+  permissions first. An app that Flathub has replaced is shown with the app it moves to; one that
+  Flathub has ended says that it gets no more updates.
 - **System apps** (Cargo feature `archon`, on by default) is the page for apps installed for
   every account, run by Nizho's Archon package service over D-Bus (`org.nizho.Archon1`).
 
@@ -44,7 +47,8 @@ files, see your internet address and what was asked for.
 
 - **The list:** `flatpak` fetches it when it was last checked more than a day ago. A list that is
   already on the computer is shown first.
-- **Updates:** `flatpak remote-ls --updates` when App Library opens.
+- **Updates:** `flatpak remote-ls --updates` when App Library opens, and
+  `flatpak remote-info --show-metadata` for each waiting update when you press Update.
 - **The screenshots:** asked for when the first page is on screen and they are not
   already stored, about 1 MB for four. They are kept in `~/.cache/nizho-capsule/pictures/`; others there are
   removed. Not fetched on a connection marked as metered, or with `NIZHO_APPLIB_OFFLINE=1`.
@@ -101,6 +105,9 @@ the picks list. `data/apps.json.example` is a copy of that list, and
   apps and a stand-in for the Archon service. An earlier version fetched the four screenshots
   from Flathub once; this one has only used stored pictures. They have not run on a Nizho image,
   and nobody has tried them with a screen reader.
+- Updating with new permissions, an app that was replaced and one that was ended (30 December
+  2026) ran on the build computer only, off screen, with the real Flatpak 1.18.1 and a small
+  store of our own. Nothing from Flathub was updated that way.
 
 ## Previews and tests
 
@@ -113,6 +120,7 @@ the picks list. `data/apps.json.example` is a copy of that list, and
 | `NIZHO_APPS_CATALOG=FILE` | Read the picks from FILE |
 | `NIZHO_SHOT=FILE.png` | Save a picture of the window, then quit |
 | `NIZHO_APPLIB_ACT=install,remove` or `update-all` | Press those buttons, for tests |
+| `NIZHO_APPLIB_ANSWER=update\|others\|cancel` | Answer the question about new permissions, for tests |
 | `NIZHO_APPLIB_SHOTS=DIR` | Save a picture of each test step |
 
 ## Licence
