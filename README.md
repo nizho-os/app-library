@@ -61,6 +61,9 @@ files, see your internet address and what was asked for.
 - **Links** (a publisher's homepage, the picture credit) open in your browser, only when you
   press them.
 
+A question to Flatpak that has no answer after a minute is stopped, and the page says so.
+Downloads have no limit.
+
 ## Build
 
 Needs Rust 1.79 or newer, GTK 4.14 or newer and libadwaita 1.5 or newer.

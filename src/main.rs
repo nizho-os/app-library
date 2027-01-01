@@ -127,6 +127,10 @@ struct St {
     /// Parts that apps share and that wait too. "Update all" takes them along.
     parts: RefCell<Vec<String>>,
     checked: RefCell<String>,
+    /// Whether the last check for updates got an answer; None until the first one is over.
+    answered: Cell<Option<bool>>,
+    /// Flatpak could not say which apps are installed.
+    unlisted: Cell<bool>,
     /// Why the last "Update all" failed; shown on the Installed page until the next try.
     update_error: RefCell<Option<String>>,
     load: RefCell<Load>,
@@ -301,6 +305,8 @@ fn build_ui(app: &adw::Application) {
         updates: RefCell::new(Vec::new()),
         parts: RefCell::new(Vec::new()),
         checked: RefCell::new(String::new()),
+        answered: Cell::new(None),
+        unlisted: Cell::new(false),
         update_error: RefCell::new(None),
         load: RefCell::new(Load::Loading),
         current: Cell::new(0),
@@ -473,12 +479,36 @@ fn go_back(st: &S) {
 
 // ── Loading ──────────────────────────────────────────────────────────────────
 
+/// How long Flatpak may take to answer a question. What it downloads has no limit.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long the window waits for the installed apps before it shows Flathub's list without them.
+const INSTALLED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const TOO_LONG: &str = "Flatpak took more than a minute to answer.";
+
+/// A command that changes nothing and only tells: stopped after `ANSWER`.
+async fn ask(args: &[&str]) -> (bool, String, String) {
+    run_for(args, Some(ANSWER)).await
+}
+
 async fn run(args: &[&str]) -> (bool, String, String) {
+    run_for(args, None).await
+}
+
+async fn run_for(args: &[&str], limit: Option<std::time::Duration>) -> (bool, String, String) {
     let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE);
     launcher.setenv("LC_ALL", "C", true);
     let argv: Vec<&std::ffi::OsStr> = args.iter().map(|s| std::ffi::OsStr::new(*s)).collect();
     match launcher.spawn(&argv) {
-        Ok(p) => match p.communicate_utf8_future(None).await {
+        Ok(p) => match match limit {
+            Some(limit) => match glib::future_with_timeout(limit, p.communicate_utf8_future(None)).await {
+                Ok(said) => said,
+                Err(_) => {
+                    p.force_exit();
+                    return (false, String::new(), TOO_LONG.into());
+                }
+            },
+            None => p.communicate_utf8_future(None).await,
+        } {
             Ok((o, e)) => (
                 p.is_successful(),
                 o.map(|s| s.to_string()).unwrap_or_default(),
@@ -556,9 +586,17 @@ async fn start(st: &S) {
         }
     }
     read_list(st).await;
-    refresh_installed(st).await;
+    let mut installed = glib::spawn_future_local({
+        let st = st.clone();
+        async move { refresh_installed(&st).await }
+    });
+    let late = glib::future_with_timeout(INSTALLED_WAIT, &mut installed).await.is_err();
     open_pending(st);
     list_changed(st);
+    if late {
+        let _ = installed.await;
+        refresh_page(st);
+    }
     // The page on screen keeps what it shows; the next one opened has the newer list.
     if had && stale && update_list().await.is_ok() {
         read_list(st).await;
@@ -616,9 +654,10 @@ fn open(st: &S, req: Request) {
 }
 
 async fn refresh_installed(st: &S) {
-    let (ok, mut out, _) = run(&["flatpak", "list", "--app", updates::INSTALLED]).await;
+    let (ok, out, _) = ask(&["flatpak", "list", "--app", updates::INSTALLED]).await;
+    st.unlisted.set(!ok);
     if !ok {
-        out.clear();
+        return;
     }
     let mut m = HashMap::new();
     for line in out.lines() {
@@ -644,7 +683,7 @@ async fn refresh_installed(st: &S) {
 
 async fn check_updates(st: &S) {
     // --all: without it Flatpak keeps quiet about apps that their source has ended or replaced.
-    let (ok, out, _) = run(&["flatpak", "remote-ls", "--user", "--updates", "--all", updates::WAITING]).await;
+    let (ok, out, err) = ask(&["flatpak", "remote-ls", "--user", "--updates", "--all", updates::WAITING]).await;
     let (mut v, parts) = if ok {
         let inst = st.installed.borrow();
         updates::waiting(&out, |id| inst.is_empty() || inst.contains_key(id))
@@ -652,6 +691,7 @@ async fn check_updates(st: &S) {
         Default::default()
     };
     *st.parts.borrow_mut() = parts;
+    st.answered.set(Some(ok));
     // The last build of a replaced app is no update, but there is an app to move to.
     let mut replaced: Vec<Upd> = st.installed.borrow().values().filter_map(|i| i.replaced.clone()).collect();
     replaced.retain(|r| !v.iter().any(|u| u.id == r.id));
@@ -666,6 +706,8 @@ async fn check_updates(st: &S) {
     }
     *st.checked.borrow_mut() = if ok {
         now.map(|t| format!("Checked at {t}.")).unwrap_or_default()
+    } else if err == TOO_LONG {
+        format!("Couldn't check for updates: {TOO_LONG} Try again.")
     } else {
         "Couldn't check for updates. Check the internet connection and try again.".into()
     };
@@ -1222,7 +1264,7 @@ fn app_page(st: &S, a: &App) {
     let scope = st.scope.get();
     let not_installed = !st.installed.borrow().contains_key(&a.id);
     glib::spawn_future_local(async move {
-        let (ok, out, err) = run(&["flatpak", "remote-info", scope, "flathub", &id]).await;
+        let (ok, out, err) = ask(&["flatpak", "remote-info", scope, "flathub", &id]).await;
         let pick = |key: &str| {
             out.lines().find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_string()))
         };
@@ -1239,7 +1281,7 @@ fn app_page(st: &S, a: &App) {
         // What installing it downloads and takes on this computer now: the app plus the shared parts
         // (runtimes) it needs that aren't here yet. Flathub's own two sizes are the app alone.
         if ok && not_installed && scope == "--user" {
-            let (sok, sout, _) = run(&["nizho", "size", &id, "--any"]).await;
+            let (sok, sout, _) = ask(&["nizho", "size", &id, "--any"]).await;
             if let Some((total, app)) = sok.then(|| parse_size(&sout)).flatten() {
                 if total > 0 {
                     dl.set_label(&glib::format_size(total));
@@ -1254,7 +1296,11 @@ fn app_page(st: &S, a: &App) {
                 }
             }
         }
-        let (ok, meta, err2) = run(&["flatpak", "remote-info", "--show-metadata", scope, "flathub", &id]).await;
+        let (ok, meta, err2) = if err == TOO_LONG {
+            (false, String::new(), err.clone())
+        } else {
+            ask(&["flatpak", "remote-info", "--show-metadata", scope, "flathub", &id]).await
+        };
         while let Some(c) = reach_list.first_child() {
             reach_list.remove(&c);
         }
@@ -1652,9 +1698,9 @@ async fn new_permissions(ups: &[Upd]) -> Vec<Option<Vec<perms::Reach>>> {
             .map(|u| {
                 glib::spawn_future_local(async move {
                     let branch = u.refname.rsplit('/').next().unwrap_or("");
-                    let (had, old, _) = run(&["flatpak", "info", "--user", "--show-metadata", &u.id, branch]).await;
+                    let (had, old, _) = ask(&["flatpak", "info", "--user", "--show-metadata", &u.id, branch]).await;
                     let next = u.moves_to.as_ref().unwrap_or(&u.refname);
-                    let (has, new, _) = run(&["flatpak", "remote-info", "--user", "--show-metadata", &u.origin, next]).await;
+                    let (has, new, _) = ask(&["flatpak", "remote-info", "--user", "--show-metadata", &u.origin, next]).await;
                     let read = had && has && [&old, &new].iter().all(|text| text.contains("[Application]"));
                     read.then(|| updates::asks_for(&old, &new))
                 })
@@ -1853,7 +1899,12 @@ fn installed_page(st: &S) -> adw::NavigationPage {
     }
 
     if ups.is_empty() {
-        body.append(&label("No updates for the apps you installed.", &["dim-label"]));
+        // The line below says why when there was no answer.
+        match st.answered.get() {
+            Some(true) => body.append(&label("No updates for the apps you installed.", &["dim-label"])),
+            Some(false) => {}
+            None => body.append(&label("Checking for updates…", &["dim-label"])),
+        }
     } else {
         let list = gtk4::ListBox::new();
         list.add_css_class("boxed-list");
@@ -1901,7 +1952,8 @@ fn installed_page(st: &S) -> adw::NavigationPage {
     let mut ids: Vec<(String, Inst)> = inst.into_iter().collect();
     ids.sort_by_key(|(_, i)| i.name.to_lowercase());
     if ids.is_empty() {
-        body.append(&label("Apps you install from App Library appear here.", &["dim-label"]));
+        let none = if st.unlisted.get() { "Flatpak didn't say which apps are installed." } else { "Apps you install from App Library appear here." };
+        body.append(&label(none, &["dim-label"]));
     } else {
         let list = gtk4::ListBox::new();
         list.add_css_class("boxed-list");
@@ -1958,6 +2010,23 @@ mod progress_tests {
         assert_eq!(first_sentence("Video editor. Used in place of Final Cut."), "Video editor.");
         assert_eq!(first_sentence("Opens .docx files."), "Opens .docx files.");
         assert_eq!(first_sentence("Email."), "Email.");
+    }
+
+    #[test]
+    fn a_question_without_an_answer_is_stopped() {
+        let context = glib::MainContext::new();
+        let started = std::time::Instant::now();
+        let (slow, quick) = context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let limit = |ms| Some(std::time::Duration::from_millis(ms));
+                    (run_for(&["sleep", "30"], limit(200)).await, run_for(&["echo", "here"], limit(20_000)).await)
+                })
+            })
+            .unwrap();
+        assert_eq!(slow, (false, String::new(), TOO_LONG.into()));
+        assert_eq!(quick, (true, "here\n".into(), String::new()));
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
     #[test]
