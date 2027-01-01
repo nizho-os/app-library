@@ -7,7 +7,8 @@ image doesn't change.
 - **Real data only.** Names, publishers, summaries, icons, versions, licences and release
   dates come from the Flathub catalogue Flatpak already keeps on disk
   (`~/.local/share/flatpak/appstream/flathub/<arch>/active/appstream.xml`, or the system
-  copy in `/var/lib/flatpak`). Sizes and permissions come from `flatpak remote-info`.
+  copy in `/var/lib/flatpak`). Permissions and sizes come from `flatpak remote-info`;
+  for an app that isn't installed, both sizes come from `nizho size`, which counts the shared parts too.
 - **What it can reach** uses the same words as `nizho install`, so the window and the
   terminal never disagree. Apps that reach well beyond themselves (all your files, every
   device, X11, your keys) are listed first, as broad access.

@@ -1217,14 +1217,18 @@ fn app_page(st: &S, a: &App) {
             dl.set_label("Unavailable");
             disk.set_label("Unavailable");
         }
-        // What installing it downloads on this computer now: the app plus the shared parts
-        // (runtimes) it needs that aren't here yet. Flathub's "Download Size" is the app alone.
+        // What installing it downloads and takes on this computer now: the app plus the shared parts
+        // (runtimes) it needs that aren't here yet. Flathub's own two sizes are the app alone.
         if ok && not_installed && scope == "--user" {
             let (sok, sout, _) = run(&["nizho", "size", &id, "--any"]).await;
             if let Some((total, app)) = sok.then(|| parse_size(&sout)).flatten() {
                 if total > 0 {
                     dl.set_label(&glib::format_size(total));
-                    if let Some(text) = size_note(total, app) {
+                    let needed = parse_disk(&sout);
+                    if let Some(needed) = needed {
+                        disk.set_label(&glib::format_size(needed));
+                    }
+                    if let Some(text) = size_note(total, app, needed.is_some()) {
                         dl_note.set_label(&text);
                         dl_note.set_visible(true);
                     }
@@ -1455,16 +1459,24 @@ fn parse_size(out: &str) -> Option<(u64, u64)> {
     Some((f.next()?.parse().ok()?, f.next()?.parse().ok()?))
 }
 
-/// Says how much of a first install is shared parts, when that is most of it.
-fn size_note(total: u64, app: u64) -> Option<String> {
+/// "NIZHO-DISK <needed> <free>": what the same parts take on disk. An older `nizho` doesn't say it.
+fn parse_disk(out: &str) -> Option<u64> {
+    let l = out.lines().find_map(|l| l.strip_prefix("NIZHO-DISK "))?;
+    l.split_whitespace().next()?.parse().ok().filter(|needed| *needed > 0)
+}
+
+/// Says how much of a first install is shared parts, when that is much of it, and which of the two
+/// sizes count them. `disk` = the size on disk does too.
+fn size_note(total: u64, app: u64, disk: bool) -> Option<String> {
     let shared = total.saturating_sub(app);
     (shared > app / 4 && shared > 20_000_000).then(|| {
-        format!(
-            "About {} in all on this computer: {} for the app, and {} of shared parts that other apps use too. Apps that need the same parts later don't download them again.",
-            glib::format_size(total),
-            glib::format_size(app),
-            glib::format_size(shared)
-        )
+        let (app, shared) = (glib::format_size(app), glib::format_size(shared));
+        let which = if disk {
+            format!("Both sizes count the app and the shared parts that aren't on this computer yet. Of the download, {app} is the app and {shared} is shared parts.")
+        } else {
+            format!("The download is {app} for the app and {shared} for shared parts that aren't on this computer yet. The size on disk is the app alone.")
+        };
+        format!("{which} Other apps that need the same parts don't download them again.")
     })
 }
 
@@ -1828,10 +1840,20 @@ mod progress_tests {
     fn size_is_read_and_explained_only_when_shared_parts_matter() {
         assert_eq!(parse_size("NIZHO-SIZE 1248143260 271148767\n"), Some((1248143260, 271148767)));
         assert_eq!(parse_size("error: no\n"), None);
-        let note = size_note(1_248_143_260, 271_148_767).unwrap();
-        assert!(note.contains("for the app") && note.contains("shared parts"), "{note}");
-        assert_eq!(size_note(60_000_000, 58_000_000), None);
-        assert_eq!(size_note(0, 0), None);
+        let note = size_note(1_248_143_260, 271_148_767, true).unwrap();
+        assert!(note.contains("271.1\u{a0}MB is the app") && note.contains("977.0\u{a0}MB is shared parts"), "{note}");
+        assert_eq!(size_note(60_000_000, 58_000_000, true), None);
+        assert_eq!(size_note(0, 0, true), None);
+    }
+
+    #[test]
+    fn download_and_disk_count_the_same_parts_or_the_note_says_not() {
+        let said = "NIZHO-SIZE 854500000 102600000\nNIZHO-DISK 2360000000 41000000000\n";
+        assert_eq!(parse_disk(said), Some(2_360_000_000));
+        assert_eq!(parse_disk("NIZHO-SIZE 854500000 102600000\n"), None);
+        assert_eq!(parse_disk("NIZHO-DISK 0 41000000000\n"), None);
+        assert!(size_note(854_500_000, 102_600_000, true).unwrap().starts_with("Both sizes count the app and the shared parts"));
+        assert!(size_note(854_500_000, 102_600_000, false).unwrap().contains("The size on disk is the app alone."));
     }
 }
 
