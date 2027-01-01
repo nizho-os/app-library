@@ -967,7 +967,7 @@ fn picks_page(st: &S) {
     body.append(&what);
     let g = picks_grid(st);
     g.set_margin_top(22);
-    // 21 picks in seven columns would leave half a large screen empty.
+    // Seven columns would make the cards narrow and leave the last row nearly empty.
     grid::max_columns(&g, 5);
     body.append(&g);
     add_back(st, &sc, &body);

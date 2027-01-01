@@ -9,8 +9,8 @@ const LIST: &str = r##"<?xml version="1.0"?><components version="0.8" origin="fl
 <bundle type="flatpak">app/org.kde.krita/x86_64/stable</bundle>SHOTS-krita<categories><category>Graphics</category></categories></component>
 <component type="desktop-application"><id>org.gimp.GIMP</id><name>GIMP</name><summary>Edit pictures</summary>
 <bundle type="flatpak">app/org.gimp.GIMP/x86_64/stable</bundle><categories><category>Graphics</category></categories></component>
-<component type="desktop-application"><id>org.libreoffice.LibreOffice</id><name>LibreOffice</name><summary>Letters and tables</summary>
-<bundle type="flatpak">app/org.libreoffice.LibreOffice/x86_64/stable</bundle>SHOTS-office<categories><category>Office</category></categories></component>
+<component type="desktop-application"><id>org.onlyoffice.desktopeditors</id><name>ONLYOFFICE</name><summary>Letters and tables</summary>
+<bundle type="flatpak">app/org.onlyoffice.desktopeditors/x86_64/stable</bundle>SHOTS-office<categories><category>Office</category></categories></component>
 </components>"##;
 
 fn settle() {
@@ -219,7 +219,7 @@ fn pictures_are_asked_for_only_by_a_page_on_screen() {
     settle();
     assert_eq!(shows(&st), "Explore");
     let asked = calls();
-    // LibreOffice's is the fourth card, which this width has no room for.
+    // ONLYOFFICE's is the fourth card, which this width has no room for.
     assert_eq!(asked.lines().count(), 1, "{asked}");
     assert!(asked.contains("https://dl.flathub.org/media/krita-4.png"), "{asked}");
     // Seen again, it is not asked for again.

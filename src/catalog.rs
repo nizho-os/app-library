@@ -523,7 +523,7 @@ mod real {
         let apps = super::load(&dir).unwrap();
         println!("{scope}: {} apps in {:?}; icons {}, verified {}", apps.len(), t.elapsed(),
             apps.iter().filter(|a| a.icon.is_some()).count(), apps.iter().filter(|a| a.verified).count());
-        for id in ["org.signal.Signal", "org.gimp.GIMP", "org.libreoffice.LibreOffice"] {
+        for id in ["org.signal.Signal", "org.gimp.GIMP", "org.mozilla.thunderbird_esr"] {
             let a = apps.iter().find(|a| a.id == id).unwrap();
             println!("{} | {} | {} | v{} | {} | {:?} | desc {} | {}", a.name, a.developer, a.summary, a.version, a.license, a.icon.as_ref().map(|p| p.is_file()), a.description.len(), a.homepage);
         }
