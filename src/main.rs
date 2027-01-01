@@ -137,7 +137,7 @@ struct St {
     size: Cell<explore::Size>,
     /// Set by a first-opening Explore: brings that page up to date without moving anything.
     on_list: RefCell<Option<Rc<dyn Fn()>>>,
-    /// When the list on screen was written, in Unix seconds.
+    /// When the list on screen was last found to be Flathub's newest, in Unix seconds.
     list_written: Cell<Option<i64>>,
 }
 
@@ -516,11 +516,7 @@ async fn read_list(st: &S) {
         return;
     };
     st.scope.set(scope);
-    let written = std::fs::metadata(dir.join("appstream.xml"))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    let written = catalog::dated(&dir);
     let failed = match gio::spawn_blocking(move || catalog::load(&dir)).await {
         Ok(Ok(apps)) => {
             *st.apps.borrow_mut() = Rc::new(apps);
@@ -538,14 +534,15 @@ async fn read_list(st: &S) {
     }
 }
 
+/// A list without a date, or with one in the future, counts as old.
+fn a_day_old(dated: Option<i64>, now: i64) -> bool {
+    dated.map_or(true, |then| !(0..=86400).contains(&(now - then)))
+}
+
 /// Shows the list this computer has at once, then fetches a newer one behind it (at most once
 /// a day). Without one, fetches it first.
 async fn start(st: &S) {
-    let stale = !offline()
-        && std::fs::metadata(catalog::user_dir().join("appstream.xml"))
-            .and_then(|m| m.modified())
-            .map(|t| t.elapsed().map(|d| d.as_secs() > 86400).unwrap_or(true))
-            .unwrap_or(true);
+    let stale = !offline() && a_day_old(catalog::dated(&catalog::user_dir()), glib::real_time() / 1_000_000);
     let had = catalog::locate().is_some();
     if !had && stale {
         if let Err(why) = update_list().await {
@@ -1817,6 +1814,14 @@ mod progress_tests {
         // 1.25 GB at 10 Mbit/s (1.25 MB/s) is 1000 s.
         assert_eq!(time_left(1_250_000_000, 1_250_000.0).as_deref(), Some("about 17 min left"));
         assert_eq!(time_left(5_000_000_000, 1_000_000.0).as_deref(), Some("about 1 h 24 min left"));
+    }
+
+    #[test]
+    fn the_list_is_asked_for_once_a_day() {
+        let now = 1_797_854_400;
+        assert!(!a_day_old(Some(now - 3600), now));
+        assert!(a_day_old(Some(now - 90_000), now));
+        assert!(a_day_old(None, now) && a_day_old(Some(now + 60), now));
     }
 
     #[test]

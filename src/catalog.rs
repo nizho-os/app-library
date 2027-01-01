@@ -120,6 +120,20 @@ pub fn user_dir() -> PathBuf {
         .join("active")
 }
 
+/// When this copy of the list was last found to be Flathub's newest, in Unix seconds. Flatpak dates the
+/// files of a list 1 January 1970 and notes the check in `.timestamp` beside it; None without a real date.
+pub fn dated(dir: &Path) -> Option<i64> {
+    let list = dir.join("appstream.xml");
+    if !list.is_file() {
+        return None;
+    }
+    [dir.parent()?.join(".timestamp"), list].iter().find_map(|file| {
+        let time = std::fs::metadata(file).ok()?.modified().ok()?;
+        let seconds = i64::try_from(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()).ok()?;
+        (seconds > 86400).then_some(seconds)
+    })
+}
+
 pub fn load(dir: &Path) -> Result<Vec<App>, String> {
     let xml = std::fs::read_to_string(dir.join("appstream.xml")).map_err(|e| e.to_string())?;
     let mut apps = parse(&xml)?;
@@ -359,6 +373,28 @@ pub fn parse(xml: &str) -> Result<Vec<App>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_is_dated_by_flatpaks_check_and_never_1970() {
+        let top = std::env::temp_dir().join(format!("nizho-applib-dated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let dir = top.join("active");
+        std::fs::create_dir_all(&dir).unwrap();
+        let set = |name: &Path, seconds: u64| {
+            let file = std::fs::File::create(name).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)).unwrap();
+        };
+        let (list, check) = (dir.join("appstream.xml"), top.join(".timestamp"));
+        set(&check, 1_797_854_400);
+        assert_eq!(dated(&dir), None, "no list, no date");
+        set(&list, 0);
+        assert_eq!(dated(&dir), Some(1_797_854_400));
+        std::fs::remove_file(&check).unwrap();
+        assert_eq!(dated(&dir), None, "1970 is no date");
+        set(&list, 1_797_000_000);
+        assert_eq!(dated(&dir), Some(1_797_000_000));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 
     const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <components origin="flathub">

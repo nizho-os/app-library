@@ -41,7 +41,7 @@ When you open App Library, it asks Flathub for its list of apps, for updates and
 screenshots on the first page (up to four). Flathub, and Fastly, the company that delivers its
 files, see your internet address and what was asked for.
 
-- **The list:** `flatpak` fetches it when your copy is more than a day old. A list that is
+- **The list:** `flatpak` fetches it when it was last checked more than a day ago. A list that is
   already on the computer is shown first.
 - **Updates:** `flatpak remote-ls --updates` when App Library opens.
 - **The screenshots:** asked for when the first page is on screen and they are not
