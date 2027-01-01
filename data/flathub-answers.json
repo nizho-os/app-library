@@ -1,0 +1,190 @@
+{
+  "recorded": "2026-12-30",
+  "apps": {
+    "com.bitwarden.desktop": {
+      "name": "Bitwarden Password Manager",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.brave.Browser": {
+      "name": "Brave",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.discordapp.Discord": {
+      "name": "Discord",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.github.IsmaelMartinez.teams_for_linux": {
+      "name": "Portal for Teams",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.github.jeromerobert.pdfarranger": {
+      "name": "PDF Arranger",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.github.johnfactotum.Foliate": {
+      "name": "Foliate",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.github.xournalpp.xournalpp": {
+      "name": "Xournal++",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.heroicgameslauncher.hgl": {
+      "name": "Heroic",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.obsproject.Studio": {
+      "name": "OBS Studio",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.protonvpn.www": {
+      "name": "Proton VPN",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.rtosta.zapzap": {
+      "name": "ZapZap",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.spotify.Client": {
+      "name": "Spotify",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.usebottles.bottles": {
+      "name": "Bottles",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.valvesoftware.Steam": {
+      "name": "Steam",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.visualstudio.code": {
+      "name": "Visual Studio Code",
+      "replaced_by": null,
+      "ended": null
+    },
+    "com.vscodium.codium": {
+      "name": "VSCodium",
+      "replaced_by": null,
+      "ended": null
+    },
+    "dev.zed.Zed": {
+      "name": "Zed",
+      "replaced_by": null,
+      "ended": null
+    },
+    "io.dbeaver.DBeaverCommunity": {
+      "name": "DBeaver Community",
+      "replaced_by": null,
+      "ended": null
+    },
+    "io.podman_desktop.PodmanDesktop": {
+      "name": "Podman Desktop",
+      "replaced_by": null,
+      "ended": null
+    },
+    "md.obsidian.Obsidian": {
+      "name": "Obsidian",
+      "replaced_by": null,
+      "ended": null
+    },
+    "net.ankiweb.Anki": {
+      "name": "Anki",
+      "replaced_by": null,
+      "ended": null
+    },
+    "net.lutris.Lutris": {
+      "name": "Lutris",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.audacityteam.Audacity": {
+      "name": "Audacity",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.blender.Blender": {
+      "name": "Blender",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.gimp.GIMP": {
+      "name": "GNU Image Manipulation Program",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.inkscape.Inkscape": {
+      "name": "Inkscape",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.kde.kdenlive": {
+      "name": "Kdenlive",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.kde.krita": {
+      "name": "Krita",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.keepassxc.KeePassXC": {
+      "name": "KeePassXC",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.localsend.localsend_app": {
+      "name": "LocalSend",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.mozilla.Thunderbird": {
+      "name": "Thunderbird",
+      "replaced_by": "org.mozilla.thunderbird_esr",
+      "ended": "This application is end-of-life."
+    },
+    "org.mozilla.thunderbird_esr": {
+      "name": "Thunderbird ESR",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.onlyoffice.desktopeditors": {
+      "name": "ONLYOFFICE Desktop Editors",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.signal.Signal": {
+      "name": "Signal Desktop",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.telegram.desktop": {
+      "name": "Telegram",
+      "replaced_by": null,
+      "ended": null
+    },
+    "org.videolan.VLC": {
+      "name": "VLC",
+      "replaced_by": null,
+      "ended": null
+    },
+    "us.zoom.Zoom": {
+      "name": "Zoom",
+      "replaced_by": null,
+      "ended": null
+    }
+  }
+}

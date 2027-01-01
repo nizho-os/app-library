@@ -79,7 +79,9 @@ cargo test
 The binary and app id keep an earlier name (`nizho-capsule`, `org.nizho.capsule`), so docks
 and menus that pinned it keep working. At run time it needs `flatpak`, `curl`, the `nizho`
 command from [nizho-os/nizho](https://github.com/nizho-os/nizho) (`apps/nizho-install`) and
-the picks list. `data/apps.json.example` is a copy of that list.
+the picks list. `data/apps.json.example` is a copy of that list, and
+`data/flathub-answers.json` is what Flathub said about its apps when it was made. Nizho's
+`scripts/check-flathub-ids.py --record` asks again.
 
 ## Tested so far
 

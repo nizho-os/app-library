@@ -469,6 +469,21 @@ mod tests {
         assert!(picks.iter().all(|p| p.place.first.is_none() || !p.place.short.is_empty()));
     }
 
+    /// Against Flathub's answers of the day in data/flathub-answers.json, so it needs no network.
+    #[test]
+    fn no_pick_is_ended_or_unknown_on_flathub() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!("../data/flathub-answers.json")).unwrap();
+        let fine = |id: &str| {
+            let a = &recorded["apps"][id];
+            a["name"].is_string() && a["replaced_by"].is_null() && a["ended"].is_null()
+        };
+        let picks = parse_picks(include_str!("../data/apps.json.example"));
+        assert_eq!(picks.len(), 36);
+        let bad: Vec<&str> = picks.iter().map(|p| p.id.as_str()).filter(|id| !fine(id)).collect();
+        assert!(bad.is_empty(), "ended or unknown on Flathub: {bad:?}");
+        assert!(!fine("org.mozilla.Thunderbird") && !fine("org.example.NeverThere"));
+    }
+
     #[test]
     fn an_icon_is_only_taken_from_the_list_s_own_folder() {
         let dir = std::env::temp_dir().join(format!("applib-icons-{}", std::process::id()));
