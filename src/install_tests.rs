@@ -351,6 +351,48 @@ fn a_window_closed_during_an_install_waits_for_its_end() {
     assert!(read("list").starts_with(KRITA), "and the app is installed");
 }
 
+#[test]
+#[ignore = "requires a display, a private session bus and an empty HOME; run alone"]
+fn a_window_closed_while_it_cancels_goes_after_the_cancel() {
+    let st = window("");
+    // The app is in place already, so there is also something to take off again.
+    write(&format!("do-{KRITA}"), "p 9 9 1 1 $2; put $2; trap 'sleep 0.5; exit 143' TERM; sleep 20 & wait");
+    open_app(&st, KRITA);
+    press(&st, "Install");
+    wait(&st, "progress", || says(&st, "Downloaded "));
+    pass(100);
+    let app = st.window.application().unwrap();
+    cancel(&st);
+    st.window.close();
+    pass(200);
+    assert_eq!((st.window.is_visible(), app.windows().len()), (false, 1));
+    let end = Instant::now() + Duration::from_secs(8);
+    while !app.windows().is_empty() {
+        assert!(Instant::now() < end, "the window goes when the cancel is over");
+        pass(20);
+    }
+    assert_eq!(read("list"), "");
+}
+
+#[test]
+#[ignore = "requires a display, a private session bus and an empty HOME; run alone"]
+fn the_installed_page_stays_where_it_was_scrolled_to() {
+    let many: String = (10..60).map(|n| format!("org.many.App{n}\tApp {n}\t1\tuser\torg.many.App{n}/x86_64/stable\tflathub\tuser\n")).collect();
+    let st = window(&many);
+    show(&st, INSTALLED);
+    settle();
+    let scroll = |st: &S| st.nav.visible_page().unwrap().child().and_downcast::<gtk4::ScrolledWindow>().unwrap().vadjustment();
+    scroll(&st).set_value(1400.0);
+    settle();
+    row(&st, "App 40").0.unwrap().emit_clicked();
+    answer(&st, "remove");
+    wait(&st, "gone", || st.removing.borrow().is_empty());
+    settle();
+    assert!(!says(&st, "App 40") && says(&st, "App 41"));
+    assert_eq!(scroll(&st).value(), 1400.0);
+    st.window.destroy();
+}
+
 const MIXED: &str = "org.kde.krita\tKrita\t5.2\tuser\torg.kde.krita/x86_64/stable\tflathub\tuser,current\n\
     org.old.Notes\tNotes\t0.9\tuser\torg.old.Notes/x86_64/stable\tlab\tuser,current\n\
     org.two.Paint\tPaint\t1.0\tuser\torg.two.Paint/x86_64/stable\tflathub\tuser,current\n\
